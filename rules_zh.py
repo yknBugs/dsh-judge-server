@@ -43,6 +43,16 @@ JUDGE_OWN_RULES: frozenset[str] = frozenset(
         "cwd-outside-workspace",
         "tool-needs-confirmation",
         "search-request",
+        # `filechecks`/`readchecks` 自己产出的规则名。它们与 v1 分析器的同名规则无关，
+        # 不能因为拼写相同就当成旧目录里的条目。
+        "write-outside-workspace",
+        "read-outside-workspace",
+        "overwrite-existing-file",
+        "credentials-read",
+        # `policy` 自己的 web_fetch 与词法 outside-workspace 检查。
+        "network-request",
+        "download-content",
+        "delete-outside-workspace",
     }
 )
 

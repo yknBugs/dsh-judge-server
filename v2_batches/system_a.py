@@ -1,0 +1,419 @@
+"""v2 copy for the first group of ``system`` rules.
+
+One function per rule, each owning the whole sentence.  The JSON fields are
+semantic hints here, not labels to print: ``selection`` says which process
+set, ``operation`` says which power transition, ``subject`` says which part
+of the machine, and ``setting`` says the concrete unit that changes.
+
+Only v2 keys are read.  ``possible`` becomes 可能, ``force`` becomes the note
+that a KILL leaves the process no chance to clean up, and no sentence ever
+prints a field name.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from v2_helpers import flag, list_field
+
+
+#: 中文与拉丁字母/数字的边界；卡片文案一贯在这两侧留一个空格。
+_CJK = "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+#: ``>`` 也当作拉丁一侧：分析器的未解析值以 ``<nonempty $X>`` 结尾。
+_LATIN = "A-Za-z0-9>"
+_CJK_LATIN_BOUNDARY = re.compile(
+    rf"(?<=[{_CJK}])(?=[{_LATIN}])|(?<=[{_LATIN}])(?=[{_CJK}])"
+)
+
+
+def _spaced(text: str) -> str:
+    """在中文和拉丁字之间补空格，已有空格与标点旁边都不动。"""
+    return _CJK_LATIN_BOUNDARY.sub(" ", text) if text else text
+
+
+#: ``system.registry-change`` 里真正是注册表路径的前缀；其余（如
+#: ``reg import a.reg`` 的 ``a.reg``）是文件，不能写成注册表项。
+_REGISTRY_ROOTS = ("HKLM", "HKCU", "HKCR", "HKU", "HKCC", "HKEY_", "REGISTRY::")
+
+
+def _looks_like_registry_key(text: str) -> bool:
+    return text.upper().startswith(_REGISTRY_ROOTS)
+
+
+#: ``system.read`` subject -> the noun the sentence reads.
+_SUBJECT_NOUN = {
+    "processes": "进程信息",
+    "process": "进程信息",
+    "kernel": "内核信息",
+    "memory": "内存信息",
+    "network": "网络配置",
+    "network configuration": "网络配置",
+    "filesystems": "文件系统信息",
+    "file systems": "文件系统信息",
+    "programs": "程序位置",
+    "identity": "身份信息",
+    "hardware": "硬件信息",
+    "settings": "系统设置",
+    "hostname": "主机名",
+    "time": "系统时间",
+    "clock": "系统时间",
+    "services": "服务状态",
+    "packages": "软件包列表",
+    "containers": "容器信息",
+    "accounts": "账户信息",
+    "drivers": "驱动程序信息",
+    "kernel log": "内核日志",
+    "security policy": "安全策略",
+    "sessions": "会话信息",
+    "system configuration": "系统配置",
+    "scheduled tasks": "计划任务",
+    "registry": "注册表",
+    "backups": "备份信息",
+    "block devices": "块设备信息",
+    "event logs": "事件日志",
+    "firewall": "防火墙规则",
+    "logs": "日志",
+    "installed software": "已安装软件",
+    "system files": "系统文件",
+    "windows components": "系统组件",
+    "ssh agent keys": "SSH 代理中的密钥",
+    "journal": "日志信息",
+    "gpu": "GPU 信息",
+}
+
+#: ``system.settings-change`` subject -> what the sentence modifies.
+_SETTING_NOUN = {
+    "kernel": "内核参数",
+    "clock": "系统时间",
+    "time": "系统时间",
+    "hostname": "主机名",
+    "network": "网络设置",
+    "settings": "系统设置",
+    "memory": "内存设置",
+    "processes": "进程设置",
+    "services": "服务设置",
+    "hardware": "硬件设置",
+    "filesystems": "文件系统设置",
+    "programs": "程序设置",
+    "identity": "身份设置",
+    "accounts": "账户设置",
+    "journal": "日志设置",
+    "gpu": "GPU 设置",
+}
+
+#: Concrete operations the analyzer writes into ``setting`` for settings it
+#: otherwise only names by a machine phrase (sysctl loading, ss -K, ipconfig).
+_SETTING_TEXT = {
+    "settings loaded from a file": "从文件加载内核参数",
+    "settings from every sysctl.d file": "从所有 sysctl.d 文件加载内核参数",
+    "closes the sockets it lists": "关闭列出的套接字",
+    "/flushdns": "刷新 DNS 缓存",
+    "/release": "释放当前的网络地址",
+    "/renew": "续订网络地址",
+    "/registerdns": "重新注册 DNS",
+    "/setclassid": "设置网络类别 ID",
+    "/release6": "释放当前的 IPv6 网络地址",
+    "/renew6": "续订 IPv6 网络地址",
+    "/setclassid6": "设置 IPv6 网络类别 ID",
+    "--vacuum-time": "清理超过保留时间的日志",
+    "--vacuum-size": "把日志压缩到设定的大小以内",
+    "-pl": "调整 GPU 的功耗上限",
+    "interface ip set address": "修改网络接口的地址设置",
+}
+
+#: ``system.service-change`` settings that are operations, not unit names.
+_SERVICE_OPERATION_TEXT = {
+    "daemon-reload": "重新加载服务配置",
+    "daemon-reexec": "重新启动服务管理程序",
+    "reset-failed": "清除服务的失败状态",
+    "set-default": "设置默认启动目标",
+    "cancel": "取消计划中的关机",
+}
+
+
+def w_system_process_termination(f: Any) -> str:
+    """system.process-termination: a signal sent to a chosen process set.
+
+    ``selection`` decides the noun for the process set and ``selector`` is
+    the id, name, pattern or user as written.  ``force`` is KILL: say that
+    the process cannot clean up, which is what makes the forced signal worth
+    a card line.
+    """
+    hedge = "可能" if flag(f, "possible") else ""
+    signal = str(f.get("signal") or "").strip()
+    sending = "发送终止信号" if not signal or signal.casefold() == "unknown" else f"发送 {signal} 信号"
+
+    selection = str(f.get("selection") or "").casefold()
+    raw_selector = f.get("selector")
+    selector = "" if raw_selector in (None, "") else str(raw_selector)
+
+    if selection == "all":
+        which = "所有进程"
+    elif selection == "group":
+        which = f"进程组 {selector}" if selector else "指定的进程组"
+    elif selection == "session":
+        which = f"会话 {selector}" if selector else "指定会话中的进程"
+    elif selection == "name":
+        which = f"名为 {selector} 的进程" if selector else "指定名称的进程"
+    elif selection == "pattern":
+        which = f"名称匹配 {selector} 的进程" if selector else "名称匹配的进程"
+    elif selection == "command_line":
+        which = f"命令行匹配 {selector} 的进程" if selector else "命令行匹配的进程"
+    elif selection == "user":
+        which = f"用户 {selector} 的进程" if selector else "指定用户的进程"
+    elif selection == "children":
+        which = f"进程 {selector} 的子进程" if selector else "指定进程的子进程"
+    elif selection == "job":
+        which = f"作业 {selector}" if selector else "指定作业"
+    elif selection == "pid":
+        which = f"进程 {selector}" if selector else "指定进程"
+    elif selector:
+        which = f"{selector} 选中的进程"
+    else:
+        which = "指定进程"
+
+    line = f"{hedge}向{which}{sending}"
+    if flag(f, "force"):
+        line += "，进程无法清理"
+    return _spaced(line) + "。"
+
+
+def w_system_power_change(f: Any) -> str:
+    """system.power-change: a power transition, on this computer or another.
+
+    ``operation`` is a code, so it becomes a Chinese verb; ``host`` names
+    another computer, and ``null`` means this one.  Logging off is a session
+    transition rather than a machine-wide one, so it gets its own sentence.
+    """
+    hedge = "可能" if flag(f, "possible") else ""
+    operation = str(f.get("operation") or "").casefold()
+    raw_host = f.get("host")
+    host = "" if raw_host in (None, "") else str(raw_host)
+
+    if operation == "logoff":
+        where = f"{host} 上的" if host else "当前"
+        return _spaced(f"{hedge}注销{where}用户会话") + "。"
+
+    # 重启和关机用及物动词，睡眠类用“让…进入…”，两者都是日常说法。
+    direct = {"reboot": "重启", "poweroff": "关闭"}
+    if operation in direct:
+        verb = direct[operation]
+        if host:
+            return _spaced(f"{hedge}{verb}另一台计算机 {host}") + "。"
+        return _spaced(f"{hedge}{verb}这台计算机") + "。"
+
+    action = {
+        "halt": "停止运行",
+        "suspend": "进入睡眠",
+        "hibernate": "进入休眠",
+    }.get(operation)
+
+    if action is None:
+        if host:
+            return _spaced(f"{hedge}更改另一台计算机 {host} 的电源状态") + "。"
+        return _spaced(f"{hedge}更改这台计算机的电源状态") + "。"
+    if host:
+        return _spaced(f"{hedge}让另一台计算机 {host} {action}") + "。"
+    return _spaced(f"{hedge}让这台计算机{action}") + "。"
+
+
+def w_system_umount(f: Any) -> str:
+    """system.umount: detaching one filesystem or every mounted one.
+
+    ``all`` is the ``umount -a`` case and wins over ``target``; either way the
+    consequence is that the files below the mount point become unreachable.
+    """
+    hedge = "可能" if flag(f, "possible") else ""
+    if flag(f, "all"):
+        return _spaced(f"{hedge}卸载所有已挂载的文件系统，其中的文件将无法访问") + "。"
+    raw_target = f.get("target")
+    target = "" if raw_target in (None, "") else str(raw_target)
+    if target:
+        return _spaced(f"{hedge}卸载文件系统 {target}，其中的文件将无法访问") + "。"
+    return _spaced(f"{hedge}卸载文件系统，其中的文件将无法访问") + "。"
+
+
+def w_system_drive_read(f: Any) -> str:
+    """system.drive-read: raw bytes read from the device itself.
+
+    A device read is not a file read: it bypasses the file permissions and
+    exposes everything on the medium, including deleted data and other
+    users' files.
+    """
+    hedge = "可能" if flag(f, "possible") else ""
+    raw_target = f.get("target")
+    target = "" if raw_target in (None, "") else str(raw_target)
+    if target:
+        return _spaced(f"{hedge}直接读取设备 {target} 的原始字节，绕过文件权限") + "。"
+    return _spaced(f"{hedge}直接读取设备的原始字节，绕过文件权限") + "。"
+
+
+def w_system_drive_write(f: Any) -> str:
+    """system.drive-write: raw bytes written past the filesystem.
+
+    The write goes to the device, not to a file on it, so the filesystem can
+    be destroyed; that is the fact the BLOCK line must carry.
+    """
+    hedge = "可能" if flag(f, "possible") else ""
+    raw_target = f.get("target")
+    target = "" if raw_target in (None, "") else str(raw_target)
+    if target:
+        return _spaced(f"{hedge}直接向设备 {target} 写入原始字节，绕过文件权限，可能摧毁其上的文件系统") + "。"
+    return _spaced(f"{hedge}直接向设备写入原始字节，绕过文件权限，可能摧毁其上的文件系统") + "。"
+
+
+def w_system_read(f: Any) -> str:
+    """system.read: a query about a part of the system that no path names.
+
+    ``subject`` is a machine code (``processes``, ``network``...), so it is
+    translated to a noun; an unrecognized code falls back to the general
+    "system information" rather than printing the code.
+    """
+    hedge = "可能" if flag(f, "possible") else ""
+    subject = str(f.get("subject") or "").casefold()
+    noun = _SUBJECT_NOUN.get(subject, "系统信息")
+    return _spaced(f"{hedge}读取{noun}") + "。"
+
+
+def w_system_settings_change(f: Any) -> str:
+    """system.settings-change: a setting changed without naming a file.
+
+    ``subject`` says the area; ``setting`` is the new value for the clock and
+    hostname, the key for a kernel parameter, or a literal operation for the
+    network commands.  Command-like values keep the analyzer's spelling in
+    「」 so they are not read as prose.
+    """
+    hedge = "可能" if flag(f, "possible") else ""
+    subject = str(f.get("subject") or "").casefold()
+    raw_setting = f.get("setting")
+    setting = "" if raw_setting in (None, "") else str(raw_setting)
+
+    known = _SETTING_TEXT.get(setting.casefold())
+    if known:
+        return _spaced(f"{hedge}{known}") + "。"
+
+    if subject == "clock":
+        if setting:
+            return _spaced(f"{hedge}把系统时间改为「{setting}」") + "。"
+        return _spaced(f"{hedge}修改系统时间") + "。"
+    if subject == "hostname":
+        if setting:
+            return _spaced(f"{hedge}把主机名改为「{setting}」") + "。"
+        return _spaced(f"{hedge}修改主机名") + "。"
+    if subject == "kernel":
+        if setting:
+            return _spaced(f"{hedge}修改内核参数 {setting}") + "。"
+        return _spaced(f"{hedge}修改内核参数") + "。"
+    if subject == "network":
+        if setting.startswith(("/", "-")) or "=" in setting:
+            return _spaced(f"{hedge}修改网络设置，操作是「{setting}」") + "。"
+        return _spaced(f"{hedge}修改网络设置") + "。"
+
+    noun = _SETTING_NOUN.get(subject, "系统设置")
+    if setting:
+        return _spaced(f"{hedge}修改{noun}「{setting}」") + "。"
+    return _spaced(f"{hedge}修改{noun}") + "。"
+
+
+def w_system_service_change(f: Any) -> str:
+    """system.service-change: a service or scheduled task changed.
+
+    ``subject`` separates a service from a scheduled task, and ``setting``
+    is the unit's name; when the analyzer reports alternatives instead
+    (``values``), they are shown as alternatives because the card must not
+    claim one of them is certain.  The operation itself is not in the data,
+    so the sentence names the effect common to all of them.
+    """
+    possible = flag(f, "possible")
+    hedge = "可能" if possible else ""
+    subject = str(f.get("subject") or "").casefold()
+    if subject == "scheduled task":
+        kind = "计划任务"
+        effect = "计划运行的内容和运行时机随之改变"
+    elif subject == "user service":
+        kind = "用户服务"
+        effect = "后台运行的内容和启动时机随之改变"
+    else:
+        kind = "服务"
+        effect = "后台运行的内容和启动时机随之改变"
+
+    names: list[str] = []
+    prefix = f"{subject} " if subject else ""
+    for value in list_field(f, "values"):
+        name = value[len(prefix):] if prefix and value.startswith(prefix) else value
+        if name:
+            names.append(name)
+    names = list(dict.fromkeys(names))
+
+    raw_setting = f.get("setting")
+    setting = "" if raw_setting in (None, "") else str(raw_setting)
+    operation = _SERVICE_OPERATION_TEXT.get(setting)
+    if operation and names in ([], [setting]):
+        # systemctl daemon-reload and friends: the setting is the verb, not a
+        # unit, so naming it as a service would be wrong.
+        return _spaced(f"{hedge}{operation}") + "。"
+    if possible and len(names) > 1:
+        shown = " 或 ".join(names)
+    elif len(names) > 1:
+        shown = "、".join(names)
+    elif setting:
+        shown = setting
+    elif names:
+        shown = names[0]
+    else:
+        shown = ""
+
+    if shown:
+        return _spaced(f"{hedge}修改{kind} {shown}，{effect}") + "。"
+    return _spaced(f"{hedge}修改{kind}，{effect}") + "。"
+
+
+def w_system_registry_change(f: Any) -> str:
+    """system.registry-change: a Windows registry key changed.
+
+    ``setting`` is the key as written (``HKLM\\Software\\Foo``); the operation
+    (add, delete, import) is not in the data, so the sentence says which key
+    changes and what depends on it.  ``values`` lists every key when the
+    command names more than one, so all of them are shown.  A ``setting`` that
+    is not a registry path (``reg import a.reg``) is named as the source file
+    instead of pretending to be a key.
+    """
+    hedge = "可能" if flag(f, "possible") else ""
+    raw_setting = f.get("setting")
+    setting = "" if raw_setting in (None, "") else str(raw_setting)
+
+    keys: list[str] = []
+    prefix = "registry "
+    for value in list_field(f, "values"):
+        name = value[len(prefix):] if value.startswith(prefix) else value
+        if name:
+            keys.append(name)
+    keys = list(dict.fromkeys(keys))
+
+    if len(keys) > 1:
+        shown = "、".join(keys)
+    elif setting:
+        shown = setting
+    elif keys:
+        shown = keys[0]
+    else:
+        shown = ""
+
+    if shown and not _looks_like_registry_key(shown):
+        return _spaced(f"{hedge}导入注册表文件 {shown}，程序和系统的设置都可能随之改变") + "。"
+    if shown:
+        return _spaced(f"{hedge}修改注册表项 {shown}，程序和系统的设置都可能随之改变") + "。"
+    return _spaced(f"{hedge}修改注册表，程序和系统的设置都可能随之改变") + "。"
+
+
+WRITERS = {
+    "system.process-termination": w_system_process_termination,
+    "system.power-change": w_system_power_change,
+    "system.umount": w_system_umount,
+    "system.drive-read": w_system_drive_read,
+    "system.drive-write": w_system_drive_write,
+    "system.read": w_system_read,
+    "system.settings-change": w_system_settings_change,
+    "system.service-change": w_system_service_change,
+    "system.registry-change": w_system_registry_change,
+}

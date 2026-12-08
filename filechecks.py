@@ -12,13 +12,15 @@
 from __future__ import annotations
 
 import errno
+import json
+import ntpath
 import os
 import stat as stat_module
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from analyzer_link import analyze_content, analyze_sql
+from analyzer_link import analyze_content, analyze_source, analyze_sql
 from language import content_language
 
 #: 片段出现次数报到这里为止，再多也没有额外信息。
@@ -70,6 +72,23 @@ UNKNOWN = ""
 _ABSENT_ERRNOS = frozenset(
     {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EBADF}
 )
+
+
+def _native_path_style(text: str) -> bool:
+    """Whether this host can probe the path as written.
+
+    The judge's classification is lexical, so it can decide a POSIX path on
+    Windows.  Disk probing is different: ``Path("/home/u/x")`` on Windows is a
+    drive-relative path, and a probe would describe the wrong file (or say
+    "missing" for a file that exists on another filesystem).  In that case the
+    caller reports "cannot determine" instead of guessing.
+    """
+    if not text:
+        return False
+    if os.name == "nt":
+        drive, _ = ntpath.splitdrive(text)
+        return bool(drive) or text.startswith(("\\\\", "//"))
+    return not (len(text) >= 2 and text[1] == ":") and "\\" not in text
 
 
 def _probe_path(target: Path) -> tuple[str, str, int | None]:
@@ -153,23 +172,56 @@ def _analyse(path_text: str, target: Path, content: str, report: FileReport, wor
     `path_text` 是**原样**的路径（分隔符不被改写），`target` 只是同一个路径的 `Path` 形式，
     给磁盘探测用。
     """
-    language = content_language(path_text)
+    # Pass the content too: an extensionless script is identified by its
+    # ``#!`` line.  The check is lexical, not host-dependent.
+    language = content_language(path_text, content)
     if language is None:
         return
     # 解析基准用**字符串**父目录：`Path(...)` 会把 POSIX 路径改写成盘符相对路径。
     base = _parent_path(path_text) or workspace or str(target.parent)
-    if language == "sql":
-        outcome = analyze_sql(content)
+    outcomes = []
+    content_outcome = analyze_content(content, language, path_text, cwd=base,
+                                      workspace_root=workspace or base)
+    if content_outcome.reached:
+        outcomes.append(content_outcome)
     else:
-        outcome = analyze_content(content, language, path_text, cwd=base,
-                                  workspace_root=workspace or base)
-    if not outcome.reached:
-        report.add("analyzer-error", "MEDIUM", {"reason": outcome.unavailable_reason})
+        report.add("analyzer-error", "MEDIUM", {"reason": content_outcome.unavailable_reason})
+
+    # A written script is not just its syntax: send the text through the
+    # language backend so its effects (files, exec, network, SQL) are reported
+    # as what the script would do.  This is the analyzer's own analysis, not a
+    # shell wrapper.
+    if language == "sql":
+        effects = analyze_sql(content, cwd=base, workspace_root=workspace or base)
+    else:
+        effects = analyze_source(content, language, path_text, cwd=base,
+                                 workspace_root=workspace or base)
+    if effects.reached:
+        outcomes.append(effects)
+    elif not outcomes:
+        report.add("analyzer-error", "MEDIUM", {"reason": effects.unavailable_reason})
         return
-    for finding in outcome.findings:
-        data = dict(finding.get("data") or {})
-        data.setdefault("written_file", path_text)
-        report.findings.append({**finding, "data": data})
+
+    seen: set[tuple[str, str]] = set()
+    for outcome in outcomes:
+        for finding in outcome.findings:
+            data = dict(finding.get("data") or {})
+            rule = str(finding.get("rule", ""))
+            key = (rule, json.dumps(data, sort_keys=True, ensure_ascii=False, default=str))
+            if key in seen:
+                continue
+            seen.add(key)
+            data.setdefault("written_file", path_text)
+            report.findings.append({**finding, "data": data})
+
+    # The content-specific syntax rule is the accurate one for written text;
+    # the analyzer also emits execution.syntax-error for the same parse failure,
+    # which would say "the command has a syntax error" about a file.  Keep the
+    # content rule, drop the command-shaped duplicate.
+    if any(f.get("rule") == "content.written-source-syntax-error" for f in report.findings):
+        report.findings = [f for f in report.findings if f.get("rule") not in {
+            "execution.syntax-error", "execution.unknown-syntax",
+        }]
 
 
 def _resolve(path: str, cwd: str) -> str:
@@ -287,7 +339,10 @@ def check_write(path: str, args: dict[str, Any], cwd: str, workspace: str = "") 
         report.add("write-outside-workspace", "MEDIUM",
                    {"target": path_text, "cwd": boundary, "check": "write"})
 
-    kind, problem, existing = _probe_path(target)
+    if _native_path_style(path_text):
+        kind, problem, existing = _probe_path(target)
+    else:
+        kind, problem, existing = UNKNOWN, "路径风格与当前系统不匹配", None
     if problem:
         # 查不到状态：既不敢说"会覆盖"，也不敢说"是新建"。**明说不知道**，别静默放行。
         report.add("write-target-unreadable", "LOW",
@@ -328,7 +383,10 @@ def check_edit(path: str, args: dict[str, Any], cwd: str, workspace: str = "") -
         report.add("write-outside-workspace", "MEDIUM",
                    {"target": path_text, "cwd": boundary, "check": "edit"})
 
-    kind, problem, _existing = _probe_path(target)
+    if _native_path_style(path_text):
+        kind, problem, _existing = _probe_path(target)
+    else:
+        kind, problem, _existing = UNKNOWN, "路径风格与当前系统不匹配", None
     if problem:
         # 查不到状态，就**不能说"不存在"**：`edit-target-missing` 只在真正确认没有时才发。
         report.add("edit-target-unreadable", "LOW",
@@ -351,16 +409,26 @@ def check_edit(path: str, args: dict[str, Any], cwd: str, workspace: str = "") -
                    {"target": path_text, "reason": problem, "check": "edit"})
         return report
 
+    # DSH's edit tool normalizes CRLF to LF and its UTF-8 TextDecoder strips a
+    # leading BOM before matching.  Comparing raw text here made an edit whose
+    # old_string really exists look "missing" on CRLF/BOM files.  Mirror the
+    # tool: BOM out, both newline styles to LF, then count.
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    body = text[len(bom):]
+    normalized = body.replace("\r\n", "\n").replace("\r", "\n")
+    old_norm = old.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    new_norm = new.replace("\r\n", "\n").replace("\r", "\n")
+
     original_bytes = len(text.encode("utf-8"))
-    if old == "":
+    if old_norm == "":
         report.add("edit-empty-fragment", "LOW", {"target": path_text, "check": "edit"})
         return report
 
-    occurrences = text.count(old)
-    counts = {"target": path_text, "occurrences": occurrences, "characters": len(text),
+    occurrences = normalized.count(old_norm)
+    counts = {"target": path_text, "occurrences": occurrences, "characters": original_bytes,
               "check": "edit"}
 
-    if old == new:
+    if old_norm == new_norm:
         report.add("edit-no-change", "LOW", counts)
     if occurrences == 0:
         report.add("edit-fragment-missing", "LOW", counts)
@@ -368,14 +436,14 @@ def check_edit(path: str, args: dict[str, Any], cwd: str, workspace: str = "") -
     if occurrences > 1:
         report.add("edit-fragment-ambiguous", "LOW", counts)
 
-    # The edit tool replaces every occurrence, not just the first. Model the
-    # whole result so the byte delta and content checks describe what actually
-    # happens.
-    updated = text.replace(old, new)
+    # The edit tool replaces every occurrence, not just the first, and writes
+    # LF text without the BOM.  Model that whole result so the byte delta and
+    # content checks describe what actually happens.
+    updated = normalized.replace(old_norm, new_norm)
     after_bytes = len(updated.encode("utf-8"))
     report.add("edit-size-change", "LOW",
                {**counts, "before_bytes": original_bytes, "after_bytes": after_bytes,
-                "delta_bytes": after_bytes - original_bytes, "lines": len(text.splitlines())})
+                "delta_bytes": after_bytes - original_bytes, "lines": len(updated.splitlines())})
 
     _analyse(path_text, target, updated, report, boundary)
     return report

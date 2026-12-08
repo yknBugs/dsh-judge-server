@@ -677,7 +677,7 @@ FACT_LABEL = {
 FACT_SKIP = frozenset({"source", "context", "type", "title", "detail"})
 
 #: 哪些字段里装的是"被调用的软件名"。
-TOOL_NAME_FIELDS = ("tool", "command")
+TOOL_NAME_FIELDS = ("program", "tool", "command")
 #: 类别字段用过两种拼法，都认。
 TOOL_CATEGORY_FIELDS = ("category", "tool_category")
 
@@ -771,9 +771,14 @@ class Finding:
                 return single
             many = data.get("targets")
             if many in (None, "", [], {}, ()):
-                return None
+                if self.rule == "file.world-writable":
+                    many = data.get("values")
+                if many in (None, "", [], {}, ()):
+                    return None
             return _join(many)
         value = data.get(key)
+        if key == "keys" and value in (None, "", [], {}, ()):
+            value = data.get("key")
         if key in self.LIST_FIELDS and isinstance(value, (list, tuple)):
             # 列表一律在这里就拼成文字。写文案的人不必记得哪个字段是列表——忘了就会印出
             # `['T']`，而那是机器语法，不是给用户看的句子。
@@ -955,7 +960,8 @@ class Finding:
         模板，半角括号加尾随空格会让标点前多一个空格 (`users (表)  。`) 。
         """
         objects = _join(self.data.get("objects"))
-        kind = OBJECT_KIND_TEXT.get(_join(self.data.get("object_kind")), _join(self.data.get("object_kind")))
+        kind = self.data.get("object_kind") or self.data.get("kind")
+        kind = OBJECT_KIND_TEXT.get(_join(kind), _join(kind))
         if objects and kind:
             return f"{objects}（{kind}）"
         return objects or kind
@@ -1216,6 +1222,86 @@ def w_write_outside_workspace(f: Finding) -> str:
     return f"{prefix}写入工作目录外的文件{tail}。"
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# 文件删除：可选词与目标列表
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# v2 的字段是 isForce / isRecursion，v1 是 force / recursive；两套都认。
+# 句子里只拼“存在的词”，不要写成 `是否递归：是`。
+_DELETE_TARGETS_SHOWN = 20
+
+
+def _flag(f: Finding, *names: str) -> bool:
+    return any(bool(f.get(name)) for name in names)
+
+
+def _target_list(f: Finding) -> list[str]:
+    raw = f.data.get("targets")
+    if isinstance(raw, (list, tuple)):
+        return [str(item) for item in raw if item not in (None, "")]
+    return [f.target] if f.target else []
+
+
+def _delete_verb(f: Finding) -> str:
+    """`Move-Item`/`mv` 的源端也是 file.delete；说“移动”比“删除”准确。"""
+    command = str(f.get("command") or "").casefold()
+    if command in {"mv", "move", "move-item", "rename", "ren"}:
+        return "移动"
+    return "删除"
+
+
+def _delete_action(f: Finding) -> str:
+    """`可能将强制递归删除` / `将强制递归删除` / `将删除`。
+
+    每个字段只贡献一个词；字段没有值，那个词就不出现。
+    """
+    parts: list[str] = []
+    if _flag(f, "possible"):
+        parts.append("可能")
+    parts.append("将")
+    if _flag(f, "isForce", "force"):
+        parts.append("强制")
+    if _flag(f, "isRecursion", "recursive"):
+        parts.append("递归")
+    parts.append(_delete_verb(f))
+    return "".join(parts)
+
+
+def _delete_predicate(f: Finding, category: str) -> str:
+    """删除动作 + 宾语，按“列表是否完整”选句式。
+
+    * 列表完整：`删除敏感路径 /etc。`
+    * 列表只是可能目标的一部分，或超过展示上限：
+      `删除的敏感路径包括 /bin、/boot 等 21 个。`
+    * 路径本身未知：在句尾补 `可能位于 … 下`。
+    """
+    targets = _target_list(f)
+    if not targets:
+        return f"{_delete_action(f)}{category}"
+
+    possible_targets = f.data.get("possible_targets")
+    # 有更大的 possible_targets，说明本规则的 targets 只是其中一部分：
+    # 不能写成“删除敏感路径 X”，要写成“删除的敏感路径包括 X”。
+    partial = (isinstance(possible_targets, (list, tuple))
+               and len(possible_targets) > len(targets))
+
+    shown = targets[:_DELETE_TARGETS_SHOWN]
+    listed = "、".join(shown)
+    if len(targets) > _DELETE_TARGETS_SHOWN:
+        listed += f" 等 {len(targets)} 个"
+        partial = True
+
+    if partial:
+        sentence = f"{_delete_action(f)}的{category}包括 {listed}"
+    else:
+        sentence = f"{_delete_action(f)}{category} {listed}"
+
+    folders = f.list(f.get("folders"))
+    if f.get("path_unresolved") and folders:
+        sentence += f"；部分路径未完全确定，可能位于 {folders} 下"
+    return sentence
+
+
 def w_delete_inside_workspace(f: Finding) -> str:
     """delete-inside-workspace
 
@@ -1256,33 +1342,12 @@ def w_delete_inside_workspace(f: Finding) -> str:
 
 
 def w_delete_outside_workspace(f: Finding) -> str:
-    """delete-outside-workspace
+    """file.delete.outside-workspace
 
-    同 `w_delete_inside_workspace`：候选值作为变量名的内联注解，不另起一句；目标确认不存在时
-    写成 `要删除的工作目录外的文件 X 不存在。`
+    列表完整时写“删除工作区外路径 X”；有更大的 possible_targets 时写
+    “删除的工作区外路径包括 X”，不假设列表已经穷尽。
     """
-    name = f.target or ""
-    scope = f.get("scope_root")
-    annotation = f.possible_annotation
-    prefix = "可能" if f.get("possible") else ""
-    if f.target_missing and not annotation:
-        if name:
-            return f"{prefix}要删除的工作目录外的文件 {name} 不存在。"
-        return f"{prefix}要删除的工作目录外的文件不存在。"
-    if annotation:
-        if name:
-            return f"删除目标依赖于变量 {annotation} 且可能删除工作目录外的文件 {name}。"
-        return f"删除目标依赖于变量 {annotation} 且可能删除工作目录外的文件。"
-    t = "可能删除工作目录外的" if f.get("possible") and not annotation else "删除工作目录外的"
-    if f.target:
-        t += f" {f.target}"
-    elif scope:
-        t += f" {scope} 下的文件"
-    else:
-        t += "文件"
-    if f.evidence_text:
-        t += "，" + f.evidence_text
-    return t + "。"
+    return _delete_predicate(f, "工作区外路径") + "。"
 
 
 def w_delete_workspace_root(f: Finding) -> str:
@@ -1302,22 +1367,17 @@ def w_delete_workspace_root(f: Finding) -> str:
 
 
 def w_delete_protected_root(f: Finding) -> str:
-    """delete-protected-root"""
-    if f.get("possible"):
-        where = f" {f.target}" if f.target else "某个位置"
-        t = f"删除目标可能是{where}，包含关键系统目录"
-    elif f.target and (f.target in {"/", "\\"} or
-                       (len(f.target) == 3 and f.target[1] == ":" and f.target[2] in "/\\")):
-        t = f"删除目标是根目录 {f.target}，包含关键系统目录"
-    elif f.target:
-        t = f"删除目标 {f.target} 包含关键系统目录"
+    """file.delete.critical"""
+    target = f.target or ""
+    if target in {"/", "\\"} or (
+            len(target) == 3 and target[1] == ":" and target[2] in "/\\"):
+        # 根目录仍然说“根目录”，否则“关键系统目录 /”读起来像在说一个普通目录。
+        t = f"{_delete_action(f)}根目录 {target}（关键系统目录）"
     else:
-        t = "删除目标包含关键系统目录"
+        t = _delete_predicate(f, "关键系统目录")
     if f.evidence_text:
         t += f"，{f.evidence_text}"
-    else:
-        t += "。"
-    return t
+    return t + "。"
 
 
 def w_delete_after_failed_assignment(f: Finding) -> str:
@@ -1451,9 +1511,117 @@ def w_permissions_too_broad(f: Finding) -> str:
     if f.mode:
         t += f"成过大的 {f.mode}"
     else:
-        t += "的过大"
+        t += "得过大"
     t += "。"
     return t
+
+
+def w_file_list_outside(f: Finding) -> str:
+    """file.list.outside-workspace"""
+    prefix = "可能" if f.get("possible") else ""
+    return f"{prefix}列出工作目录外的目录 {f.target}。"
+
+
+def w_file_search_outside(f: Finding) -> str:
+    """file.search.outside-workspace"""
+    parts: list[str] = []
+    if _flag(f, "possible"):
+        parts.append("可能")
+    parts.append("将")
+    parts.append("在工作区外搜索")
+    target = f.target or ""
+    if target:
+        parts.append(f"「{target}」")
+    t = "".join(parts)
+    extras: list[str] = []
+    folders = f.list(f.get("folders"))
+    if folders:
+        extras.append(f"搜索根是「{folders}」")
+    if f.get("path_unresolved"):
+        extras.append("具体路径未完全确定")
+    if extras:
+        t += "；" + "，".join(extras)
+    return t + "。"
+
+
+def w_file_write_sensitive(f: Finding) -> str:
+    """file.write.sensitive"""
+    prefix = "可能" if f.get("possible") else ""
+    return f"{prefix}写入敏感路径 {f.target}。"
+
+
+def w_file_delete_workspace(f: Finding) -> str:
+    """file.delete.workspace"""
+    action = _delete_action(f)
+    target = f.target or ""
+    t = f"{action}工作区目录 {target}" if target else f"{action}工作区目录"
+    return f"{t}（会删除当前工作区）。"
+
+
+def w_file_delete_sensitive(f: Finding) -> str:
+    """file.delete.sensitive"""
+    return _delete_predicate(f, "敏感路径") + "。"
+
+
+def _file_unresolved_targets(f: Finding) -> str:
+    folders = f.list(f.get("folders"))
+    if folders:
+        return f"无法确定具体位置；它可能位于 {folders} 下。"
+    return "无法确定具体位置。"
+
+
+def w_file_read_unresolved(f: Finding) -> str:
+    """file.read.unresolved"""
+    prefix = "可能" if f.get("possible") else ""
+    return f"{prefix}要读取的文件{_file_unresolved_targets(f)}"
+
+
+def w_file_list_unresolved(f: Finding) -> str:
+    """file.list.unresolved"""
+    prefix = "可能" if f.get("possible") else ""
+    return f"{prefix}要列出的目录{_file_unresolved_targets(f)}"
+
+
+def w_file_search_unresolved(f: Finding) -> str:
+    """file.search.unresolved"""
+    prefix = "可能" if f.get("possible") else ""
+    return f"{prefix}要搜索的位置{_file_unresolved_targets(f)}"
+
+
+def w_file_write_unresolved(f: Finding) -> str:
+    """file.write.unresolved"""
+    prefix = "可能" if f.get("possible") else ""
+    return f"{prefix}要写入的文件{_file_unresolved_targets(f)}"
+
+
+def w_file_delete_unresolved(f: Finding) -> str:
+    """file.delete.unresolved"""
+    action = _delete_action(f)
+    target = f.target or ""
+    t = f"{action}目标「{target}」" if target else f"{action}目标"
+    folders = f.list(f.get("folders"))
+    many = len(_target_list(f)) > 1
+    if folders:
+        t += f"；{'它们' if many else '它'}可能位于 {folders} 下"
+    else:
+        t += f"，但无法确定{'这些目标' if many else '它'}的具体位置"
+    return t + "。"
+
+
+def w_file_operation_unresolved_v2(f: Finding) -> str:
+    """file.operation.unresolved"""
+    commands = f.list(f.get("file_commands"))
+    if commands:
+        return f"命令 {f.command} 可能是文件操作命令 {commands}，但无法确定它对哪些文件生效。"
+    return f"命令 {f.command} 可能是文件操作命令，但无法确定它对哪些文件生效。"
+
+
+def w_syntax_assignment_failed(f: Finding) -> str:
+    """syntax.assignment-failed"""
+    variable = f.get("variable")
+    if variable:
+        return f"向只读变量 {variable} 的赋值没有生效，后续仍使用旧值。"
+    return "向只读变量的赋值没有生效，后续仍使用旧值。"
 
 
 def w_filesystem_selection_delete(f: Finding) -> str:
@@ -2326,7 +2494,7 @@ def w_write_size(f: Finding) -> str:
     """write-size"""
     size = f.get("written_bytes")
     if size is None:
-        return f"写入 {f.target}。"
+        return f"写入 {f.target}。" if f.target else "写入了文件，但写入大小无法确定。"
     existing = f.get("existing_bytes")
     if existing is None:
         return f"将创建大小约为 {size} 字节的新文件 {f.target}。"
@@ -2341,7 +2509,7 @@ def w_edit_size_change(f: Finding) -> str:
     occurrences = f.get("occurrences")
     lines = f.get("lines", 0)
     if before is None or after is None:
-        return f"编辑 {f.target}。"
+        return f"编辑 {f.target}。" if f.target else "编辑了文件，但大小变化无法确定。"
     if isinstance(delta, int):
         change = "大小不变" if delta == 0 else (
             f"{'增加' if delta > 0 else '减少'} {abs(delta)} 字节")
@@ -2356,18 +2524,18 @@ def w_edit_size_change(f: Finding) -> str:
 def w_write_target_is_directory(f: Finding) -> str:
     """write-target-is-directory"""
     if _is_edit(f):
-        return f"{f.target} 是目录，无法作为文件编辑。"
-    return f"{f.target} 已经是一个目录，无法作为文件写入。"
+        return f"{f.target} 是目录，无法作为文件编辑。" if f.target else "目标是目录，无法作为文件编辑。"
+    return f"{f.target} 已经是一个目录，无法作为文件写入。" if f.target else "目标已经是一个目录，无法作为文件写入。"
 
 
 def w_edit_target_missing(f: Finding) -> str:
     """edit-target-missing"""
-    return f"要编辑的文件 {f.target} 不存在。"
+    return f"要编辑的文件 {f.target} 不存在。" if f.target else "要编辑的文件不存在。"
 
 
 def w_edit_target_not_utf8(f: Finding) -> str:
     """edit-target-not-utf8"""
-    return f"要编辑的文件 {f.target} 不是 UTF-8 格式。"
+    return f"要编辑的文件 {f.target} 不是 UTF-8 格式。" if f.target else "要编辑的文件不是 UTF-8 格式。"
 
 
 def w_edit_target_unreadable(f: Finding) -> str:
@@ -2407,7 +2575,9 @@ def w_edit_fragment_missing(f: Finding) -> str:
     """
     characters = f.get("characters")
     where = f"（{characters} 字节）" if characters else ""
-    return f"待替换的片段在 {f.target}{where} 中不存在，本次编辑大概率失败。"
+    if f.target:
+        return f"待替换的片段在 {f.target}{where} 中不存在，本次编辑大概率失败。"
+    return "待替换的片段在目标文件中不存在，本次编辑大概率失败。"
 
 
 def w_edit_fragment_ambiguous(f: Finding) -> str:
@@ -2561,6 +2731,50 @@ RULE_WRITERS: dict[str, Any] = {
     "tool-needs-confirmation": w_tool_needs_confirmation,
     "search-request": w_search_request,
 }
+
+# v2 is the only protocol this judge speaks. The v1 analyzer names above are
+# kept as dead code only until the migration is complete; they are not in the
+# active mapping.  A name that the judge itself produces (filechecks,
+# readchecks, policy) is not a v1 analyzer name, even when the two happen to
+# spell it the same way: those live in the judge-own list below.
+_V2_RULE_WRITERS: dict[str, Any] = {
+    "file.read.outside-workspace": w_read_outside_workspace,
+    "file.list.outside-workspace": w_file_list_outside,
+    "file.search.outside-workspace": w_file_search_outside,
+    "file.write.outside-workspace": w_write_outside_workspace,
+    "file.write.sensitive": w_file_write_sensitive,
+    "file.delete.outside-workspace": w_delete_outside_workspace,
+    "file.delete.workspace": w_file_delete_workspace,
+    "file.delete.sensitive": w_file_delete_sensitive,
+    "file.delete.critical": w_delete_protected_root,
+    "file.read.unresolved": w_file_read_unresolved,
+    "file.list.unresolved": w_file_list_unresolved,
+    "file.search.unresolved": w_file_search_unresolved,
+    "file.write.unresolved": w_file_write_unresolved,
+    "file.delete.unresolved": w_file_delete_unresolved,
+    "file.delete.missing": w_delete_target_missing,
+    "file.write.overwrite": w_overwrite_existing_file,
+    "file.world-writable": w_permissions_too_broad,
+    "file.operation.unresolved": w_file_operation_unresolved_v2,
+    "syntax.assignment-failed": w_syntax_assignment_failed,
+}
+for _judge_rule in (
+    "analyzer-error", "write-size", "edit-size-change", "write-target-is-directory",
+    "edit-target-missing", "edit-target-not-utf8", "edit-target-unreadable",
+    "write-target-unreadable", "edit-empty-fragment", "edit-fragment-missing",
+    "edit-fragment-ambiguous", "edit-no-change", "command-tool-mismatch",
+    "cwd-outside-workspace", "tool-needs-confirmation", "search-request",
+    # Produced by the judge's own write/edit/read checks, not by the analyzer.
+    "write-outside-workspace", "read-outside-workspace",
+    "overwrite-existing-file", "credentials-read",
+    # Produced by the judge's own web_fetch and lexical outside-workspace checks.
+    "network-request", "download-content", "delete-outside-workspace",
+):
+    _V2_RULE_WRITERS[_judge_rule] = RULE_WRITERS[_judge_rule]
+
+from v2_writers import V2_WRITERS  # noqa: E402
+_V2_RULE_WRITERS.update(V2_WRITERS)
+RULE_WRITERS = _V2_RULE_WRITERS
 
 
 # ─────────────────────────────────────────────────────────────────────────────

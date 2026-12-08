@@ -31,6 +31,7 @@ ALWAYS_APPROVE: frozenset[str] = frozenset(
         "job_list",
         "job_output",
         "list_agents",
+        "list_subagent_models",
         "present",
         "todo_write",
         "todo_get",
@@ -38,12 +39,10 @@ ALWAYS_APPROVE: frozenset[str] = frozenset(
         "todo_update",
         "update_goal",
         "send_message",
-        # 定时提醒：和 goal 一样是纯状态管理（增删改查自己的提醒表），不读写文件。
-        # 四种操作都只动这一层状态，所以整体放行。
-        "schedule_create",
-        "schedule_delete",
-        "schedule_update",
+        "wait_agent",
+        # 定时任务里只有"看"是无状态的；增删改会写提醒表，放到 CONFIRM_TOOLS。
         "schedule_list",
+        "schedule_view",
     }
 )
 
@@ -68,11 +67,17 @@ ALWAYS_APPROVE: frozenset[str] = frozenset(
 CONFIRM_TOOLS: dict[str, str] = {
     "interrupt_agent": "中断另一个 agent",
     "job_kill": "终止一个后台任务",
+    "plugin_manager": "管理插件（安装、启用或卸载）",
+    "ralph": "循环执行直到成功",
+    # 定时任务会写持久化的提醒表，和 `schedule_list`/`schedule_view` 不是一类。
+    "schedule_create": "新建定时任务",
+    "schedule_delete": "删除定时任务",
+    "schedule_edit": "修改定时任务",
+    "schedule_update": "修改定时任务",
     "skill": "加载技能说明",
     "subagent": "派生子 agent",
     "subagent_fork": "从当前会话派生 agent",
     "workflow": "运行多 agent 编排脚本",
-    "ralph": "循环执行直到成功",
 }
 
 #: 搜索类：查询词会发到外部服务，内容本身没有可审查的部分，也没有明确的"更好端点"可言。

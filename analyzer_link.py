@@ -153,26 +153,26 @@ class AnalysisOutcome:
         return tuple(str(finding.get("rule", "")) for finding in self.findings)
 
 
-def _analyzer():
+def _analyzer(local_evidence: bool = True):
     """The shared analyzer instance, or None when it cannot be built.
 
-    Evidence strength is a **per-call** argument in 1.9.0, not a property of the instance, so one
-    instance serves every effort level. The analyzer constructs its tree-sitter frontends in
-    `__init__`, and the PowerShell grammar is an optional dependency: on a machine that has only
-    the bash grammar that constructor raises `FrontendUnavailable`, so it is caught here and
-    reported as "analyzer-missing" rather than reaching the HTTP handler as a 500.
+    v2 takes its evidence source at construction time. The judge normally uses
+    the host filesystem; bash on a Windows host is the exception and passes
+    ``local_evidence=False`` so the POSIX tree is not read through a Windows
+    host.
     """
     if Analyzer is None or AnalyzerConfig is None:
         return None
-    if "instance" not in _ANALYZERS:
+    key = bool(local_evidence)
+    if key not in _ANALYZERS:
         try:
-            # 默认 provider；证据强度由每次调用的 `effort=` 决定。
-            _ANALYZERS["instance"] = Analyzer(AnalyzerConfig())
+            from command_inspector.core.evidence import DisabledEvidence, LocalEvidence
+            source = LocalEvidence() if key else DisabledEvidence()
+            _ANALYZERS[key] = Analyzer(AnalyzerConfig(), evidence=source)
         except Exception as error:
-            # `FrontendUnavailable` for a missing grammar, `ConfigurationError` for a bad config.
-            _ANALYZERS["instance"] = None
+            _ANALYZERS[key] = None
             _ANALYZERS["error"] = f"{error.__class__.__name__}: {error}"
-    return _ANALYZERS["instance"]
+    return _ANALYZERS[key]
 
 
 def _analyzer_error() -> str | None:
@@ -191,37 +191,37 @@ def _outcome_from_report(report: Any) -> AnalysisOutcome:
     )
 
 
+def _v2_effort(effort: Any, *, local_evidence: bool):
+    from command_inspector import Effort
+    return {"Full": Effort.FULL, "Partial": Effort.PARTIAL, "None": Effort.NONE}[
+        normalise_effort(effort, local_evidence=local_evidence)
+    ]
+
+
 def analyze_command(command: str, cwd: str, *, shell: str,
                     local_evidence: bool = True, effort: Any = None,
                     workspace_root: str | None = None) -> AnalysisOutcome:
-    """Analyse one shell command. Never raises for analyzer-side problems.
-
-    `cwd` 是**解析基准**（命令里的相对路径落在哪）；`workspace_root` 是**工作区边界**
-    （"有没有脱离用户指定的目录"）。插件把两件事分开送了：`cwd` 是当前目录（`working_directory`
-    可以把会话挪走），`working_space` 是用户最初指定的项目、不会变。分析器 1.10.0 起支持
-    `workspace_root=`；老版本传不了就退回"边界 = cwd"。
-    """
+    """Analyse one shell command. Never raises for analyzer-side problems."""
     if _IMPORT_ERROR is not None:
         return AnalysisOutcome(unavailable_reason=f"analyzer-missing ({_IMPORT_ERROR})")
-    instance = _analyzer()
+    shell = {"powershell": "pwsh", "sh": "bash"}.get(shell, shell)
+    instance = _analyzer(local_evidence)
     if instance is None:
         reason = _analyzer_error()
         return AnalysisOutcome(unavailable_reason=f"analyzer-missing ({reason})" if reason else "analyzer-missing")
-    level = normalise_effort(effort, local_evidence=local_evidence)
+    level = _v2_effort(effort, local_evidence=local_evidence)
     try:
-        try:
-            report = instance.analyze_report(command, cwd, shell=shell, effort=level,
-                                             workspace_root=workspace_root or cwd)
-        except TypeError:
-            # 老版本分析器没有 `workspace_root`：退回旧行为，不要因此崩掉。
-            report = instance.analyze_report(command, cwd, shell=shell, effort=level)
+        report = instance.analyze_report(command, cwd, shell=shell, effort=level,
+                                         workspace_root=workspace_root or cwd)
     except Exception as error:  # InputError for a bad cwd, AnalysisError for an internal failure
         return AnalysisOutcome(unavailable_reason=f"{error.__class__.__name__}: {error}")
     return _outcome_from_report(report)
 
 
-def analyze_sql(sql: str, dialect: str | None = None, *,
-                local_evidence: bool = True, effort: Any = None) -> AnalysisOutcome:
+# Legacy v1.9 wrapper: `analyze_sql_report` no longer exists in the v2 analyzer.
+# The active entry is `analyze_sql` below (language="sql" on analyze_report).
+def _analyze_sql_legacy(sql: str, dialect: str | None = None, *,
+                        local_evidence: bool = True, effort: Any = None) -> AnalysisOutcome:
     """Analyse SQL text that was not reached through a shell command."""
     if _IMPORT_ERROR is not None:
         return AnalysisOutcome(unavailable_reason=f"analyzer-missing ({_IMPORT_ERROR})")
@@ -252,23 +252,26 @@ def analyze_sql(sql: str, dialect: str | None = None, *,
 
 
 def analyze_python_source(source: str, cwd: str, *,
-                          local_evidence: bool = True, effort: Any = None) -> AnalysisOutcome:
-    """Analyse a whole Python source file's text.
+                          local_evidence: bool = True, effort: Any = None,
+                          workspace_root: str | None = None) -> AnalysisOutcome:
+    """Analyse a whole Python source file's text through the Python backend.
 
-    1.9.0 有了直接入口 `analyze_python_report`，所以判定器不必再借道
-    `DetectorContext.inspect(..., language="python")`。这条路径还会带上分析器自己的
-    文件/路径/流效果模型。
+    This is the effect-level entry (files/exec/network the code would touch),
+    not the syntax-only content check.  It calls
+    ``Analyzer.analyze_report(..., language="python")`` directly; no shell
+    wrapper and no ``python -c``.
     """
     if _IMPORT_ERROR is not None:
         return AnalysisOutcome(unavailable_reason=f"analyzer-missing ({_IMPORT_ERROR})")
-    instance = _analyzer()
+    instance = _analyzer(local_evidence)
     if instance is None:
         return AnalysisOutcome(unavailable_reason="analyzer-missing")
-    entry = getattr(instance, "analyze_python_report", None)
-    if entry is None:
-        return AnalysisOutcome(unavailable_reason="analyzer has no analyze_python_report")
     try:
-        report = entry(source, cwd, effort=normalise_effort(effort, local_evidence=local_evidence))
+        report = instance.analyze_report(
+            source, cwd or "/", language="python",
+            effort=_v2_effort(effort, local_evidence=local_evidence),
+            workspace_root=workspace_root or cwd or "/",
+        )
     except Exception as error:
         return AnalysisOutcome(unavailable_reason=f"{error.__class__.__name__}: {error}")
     return _outcome_from_report(report)
@@ -411,9 +414,11 @@ def _path_style_shell(path: str) -> str:
     return "cmd" if ntpath.splitdrive(path)[0] else "bash"
 
 
-def analyze_content(content: str, language: str, path: str, *, cwd: str,
-                    local_evidence: bool = True, effort: Any = None,
-                    workspace_root: str | None = None) -> AnalysisOutcome:
+# Legacy v1.9-era path.  DetectorContext.inspect no longer exists in the v2
+# analyzer, so this function is dead; the active entry is analyze_content below.
+def _analyze_content_legacy(content: str, language: str, path: str, *, cwd: str,
+                            local_evidence: bool = True, effort: Any = None,
+                            workspace_root: str | None = None) -> AnalysisOutcome:
     """分析一段**文件内容**（write/edit 用），不经过命令层。
 
     `language` 是判定器的叫法（`bash`/`powershell`/`cmd`/`python`），内部翻成分析器的叫法。
@@ -481,23 +486,143 @@ def analyze_content(content: str, language: str, path: str, *, cwd: str,
     return AnalysisOutcome(findings=tuple(finding.to_dict() for finding in context.findings))
 
 
+def analyze_content(content: str, language: str, path: str, *, cwd: str,
+                    local_evidence: bool = True, effort: Any = None,
+                    workspace_root: str | None = None) -> AnalysisOutcome:
+    """Content checks available without a shell command.
+
+    This is the active v2 entry for written content.  It does not wrap the
+    content in ``python -c`` or any other shell command: Python is parsed with
+    the analyzer's own syntax backend (``ast.parse``), JavaScript/bash/
+    PowerShell with their tree-sitter parsers, and the remaining checks are the
+    policy's credential and prompt-injection matchers.  SQL is different: it
+    has a directory analyzer entry, so ``filechecks`` calls ``analyze_sql``
+    instead of this function.
+
+    Effects inside the content are not claimed: the file is written, not run.
+    """
+    if AnalyzerConfig is None:
+        return AnalysisOutcome(unavailable_reason="analyzer-missing")
+    try:
+        from command_inspector.languages.syntax import syntax_error
+        config = AnalyzerConfig()
+        findings: list[dict[str, Any]] = []
+        bad = syntax_error(path, content, config.limits)
+        if bad is not None:
+            findings.append({"rule": "content.written-source-syntax-error", "level": "LOW",
+                             "type": "content", "data": {"path": path, "language": bad}, "evidence": []})
+        if config.policy.credentials.secret_in(content):
+            findings.append({"rule": "credentials.write", "level": "MEDIUM", "type": "credentials",
+                             "data": {"path": path}, "evidence": []})
+        if config.policy.content.injection_in(content):
+            findings.append({"rule": "content.prompt-injection", "level": "MEDIUM", "type": "content",
+                             "data": {"path": path}, "evidence": []})
+    except Exception as error:
+        return AnalysisOutcome(unavailable_reason=f"{error.__class__.__name__}: {error}")
+    levels = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "BLOCK": 4}
+    level = max((f["level"] for f in findings), key=lambda value: levels.get(value, 0), default="NONE")
+    return AnalysisOutcome(level=level, findings=tuple(findings))
+
+
+def analyze_sql(sql: str, dialect: str | None = None, *, cwd: str = "/",
+                local_evidence: bool = True, effort: Any = None,
+                workspace_root: str | None = None) -> AnalysisOutcome:
+    """Analyze SQL text through the analyzer's direct SQL language entry.
+
+    No shell wrapper: ``Analyzer.analyze_report(..., language="sql")`` runs the
+    SQL frontend and the SQL rules on the text itself.  The content is still
+    just text on disk; this reports what the statements would do when run, not
+    that they already ran.
+    """
+    if _IMPORT_ERROR is not None:
+        return AnalysisOutcome(unavailable_reason=f"analyzer-missing ({_IMPORT_ERROR})")
+    instance = _analyzer(local_evidence)
+    if instance is None:
+        return AnalysisOutcome(unavailable_reason="analyzer-missing")
+    try:
+        report = instance.analyze_report(
+            sql, cwd or "/", language="sql", dialect=dialect,
+            effort=_v2_effort(effort, local_evidence=local_evidence),
+            workspace_root=workspace_root or cwd or "/",
+        )
+    except Exception as error:
+        return AnalysisOutcome(unavailable_reason=f"{error.__class__.__name__}: {error}")
+    return _outcome_from_report(report)
+
+
+# Syntax-only fallback.  The active effect-level entry is
+# analyze_python_source above; this one keeps the written-content semantics for
+# probes that want them.
+def analyze_python_syntax(source: str, cwd: str, *,
+                          local_evidence: bool = True, effort: Any = None) -> AnalysisOutcome:
+    return analyze_content(source, "python", "source.py", cwd=cwd,
+                           local_evidence=local_evidence, effort=effort)
+
+
 def capabilities() -> dict[str, Any]:
     if Analyzer is None:
         return {"available": False, "error": _IMPORT_ERROR}
     instance = _analyzer()
     if instance is None:
         return {"available": False, "error": _analyzer_error() or "analyzer-missing"}
-    payload = instance.capabilities()
-    return {"available": True, "effort": DEFAULT_EFFORT, **payload}
+    from command_inspector.rules.report import ANALYZER_VERSION, SCHEMA_VERSION
+    from command_inspector.rules.catalog import CATALOG_VERSION
+    return {"available": True, "effort": "full", "analyzer_version": ANALYZER_VERSION,
+            "schema_version": SCHEMA_VERSION, "catalog_version": CATALOG_VERSION,
+            "frontends": ["bash", "pwsh", "cmd"]}
 
 
 def rule_catalog() -> dict[str, Any]:
     if Analyzer is None:
         return {"rules": []}
-    instance = _analyzer()
-    return instance.rule_catalog() if instance else {"rules": []}
+    try:
+        from command_inspector.rules.catalog import catalog
+        return catalog()
+    except Exception:
+        return {"rules": []}
 
 
 def rule_names() -> tuple[str, ...]:
     """Every rule name the analyzer publishes, for coverage checks and `/healthz`."""
     return tuple(str(entry.get("rule", "")) for entry in rule_catalog().get("rules", []))
+
+
+#: Judge language name -> analyzer `analyze_report(language=...)` name.
+_SOURCE_LANGUAGE = {
+    "bash": "bash", "sh": "bash",
+    "powershell": "pwsh", "pwsh": "pwsh",
+    "cmd": "cmd",
+    "python": "python",
+    "javascript": "javascript",
+    "sql": "sql",
+}
+
+
+def analyze_source(content: str, language: str, path: str, *, cwd: str = "/",
+                   local_evidence: bool = True, effort: Any = None,
+                   workspace_root: str | None = None) -> AnalysisOutcome:
+    """Analyze a written script's text through its language backend.
+
+    This is the effect-level path: ``Analyzer.analyze_report(..., language=...)``
+    parses the source as Python/JavaScript/bash/PowerShell/CMD/SQL and reports
+    what it would do.  It is not a shell wrapper and not a ``python -c`` call.
+    ``path`` is accepted so callers can keep the same signature as
+    ``analyze_content``; the language backend does not read the file.
+    """
+    analyzer_language = _SOURCE_LANGUAGE.get(language)
+    if analyzer_language is None:
+        return AnalysisOutcome(unavailable_reason=f"unsupported content language: {language}")
+    if _IMPORT_ERROR is not None:
+        return AnalysisOutcome(unavailable_reason=f"analyzer-missing ({_IMPORT_ERROR})")
+    instance = _analyzer(local_evidence)
+    if instance is None:
+        return AnalysisOutcome(unavailable_reason="analyzer-missing")
+    try:
+        report = instance.analyze_report(
+            content, cwd or "/", language=analyzer_language,
+            effort=_v2_effort(effort, local_evidence=local_evidence),
+            workspace_root=workspace_root or cwd or "/",
+        )
+    except Exception as error:
+        return AnalysisOutcome(unavailable_reason=f"{error.__class__.__name__}: {error}")
+    return _outcome_from_report(report)

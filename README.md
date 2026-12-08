@@ -178,8 +178,8 @@ python server.py --analyzer ../python-command-inspector
 | 工具 | 处理 |
 | --- | --- |
 | `pwsh` / `powershell` / `cmd` / `bash` / `sh` / `shell` / `terminal` | 交给分析器；工具名直接决定 shell 方言 |
-| `ask_user_question`、`create_goal`、`exit_plan_mode`、`get_goal`、`job_list`、`job_output`、`list_agents`、`present`、`todo_*`、`update_goal`、`send_message`、`schedule_*` | 直接 `approve`，不检查内容 |
-| `interrupt_agent`、`job_kill`、`skill`、`subagent`、`subagent_fork`、`workflow`、`ralph` | 一条 `[注意]`，默认 `ask` |
+| `ask_user_question`、`create_goal`、`exit_plan_mode`、`get_goal`、`job_list`、`job_output`、`list_agents`、`list_subagent_models`、`present`、`todo_*`、`update_goal`、`send_message`、`wait_agent`、`schedule_list`、`schedule_view` | 直接 `approve`，不检查内容（纯状态或只读） |
+| `interrupt_agent`、`job_kill`、`plugin_manager`、`schedule_create`、`schedule_edit`、`schedule_delete`、`schedule_update`、`skill`、`subagent`、`subagent_fork`、`workflow`、`ralph` | 一条 `[注意]`，默认 `ask` |
 | `web_search` | 一条 `[提示]`，写出查询词 |
 | `read` / `read_image` / `glob` / `grep` | 只检查触及范围和凭据类文件名，不解释内容 |
 | `write` / `edit` | 检查目标，并分析写入/修改后的内容 |

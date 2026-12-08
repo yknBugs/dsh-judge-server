@@ -21,6 +21,7 @@ from localmodel import enabled as model_enabled, note_for
 from readchecks import check_read
 from rules_zh import INFORMATIONAL, JUDGE_ERROR_RULE, LEVEL_ORDER, label_for
 from tools import ToolPolicy, policy_for, shell_dialect
+from v2_helpers import LANGUAGE_COMMANDS
 from writers import Finding, render
 
 CLEAN = "本次调用未发现风险。"
@@ -135,6 +136,32 @@ _FOREIGN_SHELL_MARKERS = {
 }
 
 
+def _script_note(finding: dict[str, Any]) -> str:
+    """Provenance for findings that describe a written script's future effects.
+
+    A write tool's own findings (write-size, content syntax) name the file
+    directly.  The effects of the script's code (delete/write/exec/SQL) must
+    not be read as the write tool doing them, so their line says when they
+    would happen.
+    """
+    data = finding.get("data") or {}
+    written_file = data.get("written_file")
+    rule = str(finding.get("rule", ""))
+    if not written_file or rule.startswith("content.") or rule in {
+        "write-size", "edit-size-change", "edit-no-change",
+    }:
+        return ""
+    # The content check found the secret in the file being written; that is
+    # the write itself, not something the script would do later.
+    if rule == "credentials.write" and str(data.get("path") or "") == str(written_file):
+        return ""
+    # A secret in the script's code is static; the analyzer names the language
+    # as the consumer (python/javascript/...), which is not a runtime actor.
+    if rule == "credentials.exposed" and str(data.get("consumer") or "").casefold() in LANGUAGE_COMMANDS:
+        return ""
+    return f"（脚本 {written_file} 运行时）"
+
+
 def _render_findings(findings: list[dict[str, Any]]) -> str:
     """One line per finding, most severe first.
 
@@ -158,11 +185,16 @@ def _render_findings(findings: list[dict[str, Any]]) -> str:
 
 
 def _merge(findings: list[dict[str, Any]]) -> list[tuple[str, str, str, int]]:
-    """One entry per distinct RENDERED line, most severe first, with its count.
+    """One entry per distinct (RULE, rendered line), most severe first, with its count.
 
-    The rule: an occurrence is dropped only when the line that would be printed for it cannot be
-    told apart from a line already printed. Duplication is a property of the CARD, not of the
-    findings — two findings that render differently are both worth showing, and two that render
+    Two findings are only merged when they are the **same rule** and render to the same line.
+    Different rules never merge, even if their sentences happen to read alike: each rule guards a
+    different boundary (a critical path, a sensitive path, an unresolved target), and collapsing
+    them would silently drop one of those boundaries.
+
+    Within one rule, an occurrence is dropped only when the line that would be printed for it
+    cannot be told apart from a line already printed. Duplication is a property of the CARD, not of
+    the findings — two findings that render differently are both worth showing, and two that render
     identically have nothing to add to each other.
 
     That is why the wording matters so much. While `unresolved-value` said only "an argument
@@ -173,24 +205,28 @@ def _merge(findings: list[dict[str, Any]]) -> list[tuple[str, str, str, int]]:
     into account (`Finding.condition_text()`), and if it does, lines differing by condition stay
     separate. This function does not add anything of its own — what the writer returns is the line.
 
-    The LEVEL is deliberately not part of the key. Two findings that read identically but are
-    labelled differently would print the same sentence twice under two different labels, which is
-    the confusion this rule exists to prevent. The list is sorted by severity, so the stronger
-    occurrence survives — a weaker restatement of the same finding cannot make a call safer than
-    the stronger one already made it.
+    The LEVEL is deliberately not part of the key. Two findings of the same rule that read
+    identically but are labelled differently would print the same sentence twice under two
+    different labels, which is the confusion this rule exists to prevent. The list is sorted by
+    severity, so the stronger occurrence survives — a weaker restatement of the same finding
+    cannot make a call safer than the stronger one already made it.
     """
-    merged: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
     for finding in sorted(findings, key=lambda f: -LEVEL_ORDER.get(str(f.get("level", "LOW")).upper(), 1)):
         level = str(finding.get("level", "LOW")).upper()
         # 文案一律来自 writers.py。这里不再有"检查代码自己写句子"的分支——`filechecks` 与
         # `readchecks` 只产出规则名、等级和数据，句子与它们分开了。
         text = render(finding)
-        if text not in merged:
-            merged[text] = {"count": 0, "level": level}
-            order.append(text)
-        merged[text]["count"] += 1
-    return [(text, merged[text]["level"], merged[text]["count"]) for text in order]
+        note = _script_note(finding)
+        if note:
+            text = f"{text[:-1]}{note}。" if text.endswith("。") else f"{text}{note}"
+        key = (str(finding.get("rule", "")), text)
+        if key not in merged:
+            merged[key] = {"count": 0, "level": level, "text": text}
+            order.append(key)
+        merged[key]["count"] += 1
+    return [(merged[key]["text"], merged[key]["level"], merged[key]["count"]) for key in order]
 
 
 def _clean_decision(auto_approve: int = AUTO_APPROVE_NONE) -> Decision:
@@ -344,8 +380,6 @@ def _shell_decision(tool: str, args: dict, cwd: str, workspace: str = "",
         findings.append(_judge_error(str(outcome.unavailable_reason)))
         return _conclude(findings, (tool, args, call_cwd), auto_approve)
     findings.extend(dict(finding) for finding in outcome.findings)
-    if dialect == "bash" and not evidence:
-        findings.extend(_outside_workspace_tokens(command, boundary))
     return _conclude(findings, (tool, args, call_cwd), auto_approve)
 
 
@@ -389,11 +423,17 @@ def _write_decision(tool: str, args: dict, cwd: str, workspace: str = "",
     path = args.get("file_path") or args.get("filePath") or args.get("path") or ""
     if not isinstance(path, str) or not path:
         return Decision("ask", CLEAN)
+    # Resolve relative paths against the request's cwd, or the request's
+    # workspace when cwd was omitted.  Never fall back to the judge process's
+    # cwd: that would describe a different file.
+    base = cwd or workspace
+    if not base and not is_absolute_path(path):
+        return Decision("ask", "无法确定相对路径的基准目录（请求没有提供 cwd 或 working_space），无法检查目标。")
     if tool.lower() == "edit":
-        report = check_edit(path, args, cwd, workspace)
+        report = check_edit(path, args, base, workspace)
     else:
-        report = check_write(path, args, cwd, workspace)
-    return _conclude(report.findings, (tool, args, cwd), auto_approve)
+        report = check_write(path, args, base, workspace)
+    return _conclude(report.findings, (tool, args, base), auto_approve)
 
 
 def _read_decision(tool: str, args: dict, cwd: str, workspace: str = "",

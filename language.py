@@ -31,12 +31,21 @@ JAVASCRIPT_EXTENSIONS = {".js": "javascript", ".mjs": "javascript", ".cjs": "jav
 _TABLES = (SHELL_EXTENSIONS, POWERSHELL_EXTENSIONS, CMD_EXTENSIONS, SQL_EXTENSIONS,
            PYTHON_EXTENSIONS, JAVASCRIPT_EXTENSIONS)
 
-_SHEBANG = re.compile(r"^#!\s*(?:\S*/)?(?P<name>[A-Za-z0-9_.+-]+)")
+#: Interpreter names found anywhere in the `#!` line, so
+#: `#!/usr/bin/env python3` works as well as `#!/usr/bin/python3`.
+_SHEBANG_NAMES = {
+    "sh": "bash", "bash": "bash", "zsh": "bash", "ksh": "bash", "dash": "bash",
+    "pwsh": "powershell", "powershell": "powershell",
+    "python": "python", "python3": "python", "py": "python",
+    "node": "javascript", "nodejs": "javascript",
+}
 
 
 def content_language(path: str, content: str | None = None) -> str | None:
     """The dialect of a file's contents, or None when nothing about it is executable."""
-    base = os.path.basename(path).lower()
+    # Normalise both separators first: a Windows path may be judged on a POSIX
+    # host, where `os.path.basename` would not split on `\\`.
+    base = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
     if base in SHELL_BASENAMES:
         return "bash"
     if base in POWERSHELL_BASENAMES:
@@ -46,15 +55,14 @@ def content_language(path: str, content: str | None = None) -> str | None:
         if extension in table:
             return table[extension]
     if content:
-        match = _SHEBANG.match(content.lstrip("\ufeff"))
-        if match:
-            name = match.group("name").lower()
-            if name in {"sh", "bash", "zsh", "ksh", "dash"}:
-                return "bash"
-            if name in {"pwsh", "powershell"}:
-                return "powershell"
-            if name in {"python", "python3", "py"}:
-                return "python"
+        first = content.lstrip("\ufeff").split("\n", 1)[0]
+        if first.startswith("#!"):
+            for token in re.findall(r"[A-Za-z0-9_.+-]+", first):
+                name = token.casefold()
+                if name in _SHEBANG_NAMES:
+                    return _SHEBANG_NAMES[name]
+                if name.startswith("python"):
+                    return "python"
     return None
 
 

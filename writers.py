@@ -1347,7 +1347,7 @@ def w_delete_outside_workspace(f: Finding) -> str:
     列表完整时写“删除工作区外路径 X”；有更大的 possible_targets 时写
     “删除的工作区外路径包括 X”，不假设列表已经穷尽。
     """
-    return _delete_predicate(f, "工作区外路径") + "。"
+    return _delete_predicate(f, "路径" if _flag(f, "remote_run") else "工作区外路径") + "。"
 
 
 def w_delete_workspace_root(f: Finding) -> str:
@@ -2480,6 +2480,23 @@ def w_analyzer_error(f: Finding) -> str:
     return "代码含义分析失败。"
 
 
+def w_report_truncated(f: Finding) -> str:
+    """report-truncated
+
+    分析器现在给每条规则设了报告上限，超过的部分只回 `omitted_findings` 计数。
+    卡片必须说明列表不完整，否则读者会把“只列了 256 条”当成“只有 256 条”。
+    """
+    omitted = f.get("omitted")
+    total = 0
+    if isinstance(omitted, dict):
+        for count in omitted.values():
+            if isinstance(count, int):
+                total += count
+    if total:
+        return f"报告达到单规则上限，另有 {total} 条发现没有列出。"
+    return "报告达到单规则上限，另有发现没有列出。"
+
+
 # ── 判定器自有的 write / edit 检查 ──────────────────────────────────────────
 #
 # 这些句子以前写在 `filechecks.py` 里，现在统一到这里。数据由 `filechecks` 量好放 `data`，
@@ -2715,6 +2732,7 @@ RULE_WRITERS: dict[str, Any] = {
     "file-operation-unresolved": w_file_operation_unresolved,
     # ── 判定器自身 ───────────────────────────────────────────────────────
     "analyzer-error": w_analyzer_error,
+    "report-truncated": w_report_truncated,
     "write-size": w_write_size,
     "edit-size-change": w_edit_size_change,
     "write-target-is-directory": w_write_target_is_directory,
@@ -2769,6 +2787,8 @@ for _judge_rule in (
     "overwrite-existing-file", "credentials-read",
     # Produced by the judge's own web_fetch and lexical outside-workspace checks.
     "network-request", "download-content", "delete-outside-workspace",
+    # Produced from the analyzer's per-rule report budget.
+    "report-truncated",
 ):
     _V2_RULE_WRITERS[_judge_rule] = RULE_WRITERS[_judge_rule]
 

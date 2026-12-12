@@ -30,11 +30,15 @@ _PACKAGE_SUBJECTS = {
     "npm packages": "npm 软件包",
     "python packages": "Python 软件包",
     "conda packages": "conda 软件包",
+    "conda packages or environments": "conda 软件包或环境",
     "package": "软件包",
     "packages": "软件包",
+    "programs": "程序",
     "powershell module": "PowerShell 模块",
     ".net packages or tools": ".NET 软件包或工具",
     "conda packages, environments or configuration": "conda 的软件包、环境或配置",
+    "gh extensions": "gh 扩展",
+    "editor extension": "编辑器扩展",
 }
 
 #: Windows elevators default to an administrator; the rest default to root.
@@ -255,14 +259,36 @@ def w_system_package_install(f: Any) -> str:
     return f"{possible}安装{_after_verb(ecosystem)} {_package_names(setting)}。"
 
 
-def w_system_package_change(f: Any) -> str:
-    """system.package-change: a package, environment or package config changes.
+def w_system_package_uninstall(f: Any) -> str:
+    """system.package-uninstall: software is removed.
 
-    The operation behind the finding is not in the data (uninstall, update and
-    config set/model all land here), but the object is: ``subject`` says
-    whether it is a package list, a config file or a conda environment, and
-    ``setting`` names the package, key or operation.  Config subjects get
-    "修改配置"; package subjects get "修改或移除".
+    The analyzer split uninstalling out of ``system.package-change`` in 2.33.0
+    and raised it to HIGH.  ``subject`` is the ecosystem, ``setting`` the
+    package or extension; some managers put the operation in the setting
+    (``uninstall foo``), so it is stripped before the names are listed.
+    """
+    possible = "可能" if flag(f, "possible") else ""
+    subject = str(f.get("subject") or "")
+    ecosystem = _ecosystem(subject)
+    setting = _setting(f)
+    for prefix in ("uninstall ", "remove ", "delete "):
+        if setting.casefold().startswith(prefix):
+            setting = setting[len(prefix):].strip()
+            break
+    if setting:
+        return (f"{possible}卸载{_after_verb(ecosystem)} {_package_names(setting)}，"
+                "依赖它的程序或项目可能无法运行。")
+    return f"{possible}卸载{_after_verb(ecosystem)}，依赖它的程序或项目可能无法运行。"
+
+
+def w_system_package_change(f: Any) -> str:
+    """system.package-change: updates or reconfigures, never uninstalls.
+
+    The analyzer moved uninstall to ``system.package-uninstall`` in 2.33.0;
+    saying "修改或移除" here would take the new HIGH rule's meaning.
+    ``subject`` says whether it is a package list, a config file or a conda
+    environment, and ``setting`` names the package, key or operation.  Config
+    subjects get "修改配置"; package subjects get "更新或修改".
     """
     possible = "可能" if flag(f, "possible") else ""
     subject = str(f.get("subject") or "")
@@ -274,19 +300,17 @@ def w_system_package_change(f: Any) -> str:
             return f"{possible}修改 {config} 配置{_quoted(setting)}。"
         return f"{possible}修改 {config} 配置。"
     if folded_subject.startswith("conda "):
-        if setting.casefold() in ("remove", "delete", "uninstall"):
-            return f"{possible}卸载或删除 conda 的软件包或环境。"
         if setting:
-            return f"{possible}修改或移除 conda 的软件包、环境或配置 {setting}。"
-        return f"{possible}修改或移除 conda 的软件包或环境。"
+            return f"{possible}更新或修改 conda 的软件包、环境或配置 {setting}。"
+        return f"{possible}更新或修改 conda 的软件包或环境。"
     if setting.casefold().startswith("package "):
         setting = setting[len("package "):].strip()
     if setting == "package.json":
         return f"{possible}修改 npm 项目的 package.json 配置。"
     ecosystem = _ecosystem(subject)
     if setting:
-        return f"{possible}修改或移除{_after_verb(ecosystem)} {_package_names(setting)}。"
-    return f"{possible}修改或移除{_after_verb(ecosystem)}。"
+        return f"{possible}更新或修改{_after_verb(ecosystem)} {_package_names(setting)}。"
+    return f"{possible}更新或修改{_after_verb(ecosystem)}。"
 
 
 def w_system_privilege_escalation(f: Any) -> str:
@@ -325,6 +349,7 @@ WRITERS = {
     "system.free-space-wipe": w_system_free_space_wipe,
     "system.event-log-clear": w_system_event_log_clear,
     "system.package-install": w_system_package_install,
+    "system.package-uninstall": w_system_package_uninstall,
     "system.package-change": w_system_package_change,
     "system.privilege-escalation": w_system_privilege_escalation,
 }

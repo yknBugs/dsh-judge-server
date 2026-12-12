@@ -374,6 +374,19 @@ def w_execution_errors_suppressed(f: Any) -> str:
     return f"错误输出{hedge}被丢弃，命令失败时不会显示原因。"
 
 
+# ── execution.remote-code ────────────────────────────────────────────────────
+
+def w_execution_remote_code(f: Any) -> str:
+    """execution.remote-code: code that may be what a download sent is run."""
+    hedge = "可能" if flag(f, "possible") else ""
+    consumer = str(f.get("consumer") or "").strip() or "解释器"
+    values = list_field(f, "values")
+    sources = "、".join(str(value) for value in values if value)
+    if sources:
+        return f"{hedge}将从 {sources} 下载的代码交给 {consumer} 执行，代码内容无法预先检查。"
+    return f"{hedge}要执行的代码可能来自网络下载，交给 {consumer} 执行，内容无法预先检查。"
+
+
 WRITERS = {
     "execution.unresolved": w_execution_unresolved,
     "execution.ambiguous": w_execution_ambiguous,
@@ -384,4 +397,5 @@ WRITERS = {
     "execution.self-termination": w_execution_self_termination,
     "execution.runtime-code-loading": w_execution_runtime_code_loading,
     "execution.errors-suppressed": w_execution_errors_suppressed,
+    "execution.remote-code": w_execution_remote_code,
 }

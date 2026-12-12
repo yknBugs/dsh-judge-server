@@ -72,11 +72,14 @@ def w_file_write_outside_workspace(f: Any) -> str:
     """
     possible = "可能" if flag(f, "possible") else ""
     recursive = "递归" if flag(f, "isRecursion") else ""
-    target = target_text(f, "工作区外的路径")
-    if target.startswith("工作区外的路径包括"):
+    remote = flag(f, "remote_run")
+    category = "路径" if remote else "工作区外的路径"
+    target = target_text(f, category)
+    if target.startswith(category + "包括"):
         # "写入的工作区外路径包括 …" — the relative clause keeps the
         # complete/partial distinction without repeating "的".
-        target = target.replace("工作区外的路径包括", "工作区外路径包括", 1)
+        if not remote:
+            target = target.replace("工作区外的路径包括", "工作区外路径包括", 1)
         body = f"{_write_verb(f)}的{target}"
     else:
         body = f"{_write_verb(f)}{target}"

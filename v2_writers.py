@@ -552,3 +552,6 @@ V2_WRITERS.update(_NETWORK_GIT_WRITERS)
 from v2_batches.github import WRITERS as _GITHUB_WRITERS  # noqa: E402
 
 V2_WRITERS.update(_GITHUB_WRITERS)
+from v2_batches.android import WRITERS as _ANDROID_WRITERS  # noqa: E402
+
+V2_WRITERS.update(_ANDROID_WRITERS)

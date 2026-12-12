@@ -474,6 +474,12 @@ def _code_subject(subject: str, command: str) -> str:
             return f"通过 Invoke-Command 在 {where} 上执行的命令"
         return f"通过 Invoke-Command 在{where}上执行的命令"
 
+    if subject.startswith("reading "):
+        source = subject[len("reading "):].strip()
+        if source.startswith("<") and source.endswith(">"):
+            return "从网络接收后交给解释器读取的数据"
+        return f"读取的{_quoted(source)}"
+
     if ": " in subject:
         actor, _, tail = subject.partition(": ")
         actor = actor.strip()
@@ -481,6 +487,11 @@ def _code_subject(subject: str, command: str) -> str:
             actor = actor[: -len(" reading its input")].strip()
         tail = tail.strip()
         folded_tail = tail.casefold()
+        if tail.startswith("reading "):
+            source = tail[len("reading "):].strip()
+            if source.startswith("<") and source.endswith(">"):
+                return "从网络接收后交给解释器读取的数据"
+            return f"读取的{_quoted(source)}"
         if folded_tail in _CODE_TAIL:
             if folded_tail == "a shell reading its input":
                 return f"由 {actor} 启动的命令解释器从标准输入读入的代码"
@@ -571,6 +582,13 @@ def _code_subject(subject: str, command: str) -> str:
         reader, _, source = subject.partition(" reading ")
         source = source.strip()[1:-1].removeprefix("any output of ").strip()
         return f"由 {reader.strip()} 从 <{source} 的任意输出> 读入的代码"
+    if " reading <any data " in subject and subject.endswith(">"):
+        reader, _, source = subject.partition(" reading ")
+        source = source.strip()[1:-1].removeprefix("any data ").strip()
+        if " receives from " in source:
+            program, _, where = source.partition(" receives from ")
+            return f"由 {reader.strip()} 运行的、从 {where.strip()} 接收的数据"
+        return f"由 {reader.strip()} 读取的网络数据"
     if head in {"node", "deno", "bun"} and tail.casefold().endswith((".js", ".ts", ".mjs", ".cjs")):
         return f"{head} 要运行的脚本 {tail}"
     if tail:
@@ -677,17 +695,16 @@ def w_execution_unknown_option(f: Any) -> str:
     if flag(f, "possible"):
         if command and options:
             if options.startswith("subcommand "):
-                return (f"可能执行 {command}，但它不认识子命令 {options[len('subcommand '):]}，"
-                        "因此无法判断它实际会做什么。")
-            return f"可能执行 {command}，但它不认识选项 {options}，因此无法判断它实际会做什么。"
+                return (f"可能执行 {command}，但无法判断子命令 {options[len('subcommand '):]} 实际会做什么。")
+            return f"可能执行 {command}，但无法判断选项 {options} 实际会做什么。"
         if command:
             return f"可能执行 {command}，但它带有无法识别的选项，因此无法判断它实际会做什么。"
         return "这条命令可能被执行，但它带有无法识别的选项，因此无法判断它实际会做什么。"
 
     if command and options:
         if options.startswith("subcommand "):
-            return f"{command} 不认识子命令 {options[len('subcommand '):]}，因此无法判断它实际会做什么。"
-        return f"{command} 不认识选项 {options}，因此无法判断它实际会做什么。"
+            return f"无法判断 {command} 的子命令 {options[len('subcommand '):]} 实际会做什么。"
+        return f"无法判断 {command} 的选项 {options} 实际会做什么。"
     if command:
         return f"{command} 带有无法识别的选项，因此无法判断它实际会做什么。"
     return "这条命令带有无法识别的选项，因此无法判断它实际会做什么。"

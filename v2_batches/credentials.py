@@ -105,6 +105,9 @@ def _read_source(f: Any) -> str:
     if channel.casefold() == "file":
         source = f.list(f.get("values")) or _first_text(f, "path")
         return f"文件 {source}" if source else "文件"
+    if channel.casefold() == "output":
+        source = f.list(f.get("values")) or _first_text(f, "path")
+        return f"文件 {source}" if source else "文件"
     mapped = _GIT_SOURCE.get(channel.casefold())
     return mapped or "内容"
 
@@ -121,6 +124,10 @@ def w_credentials_read(f: Any) -> str:
         consumer = ""
     source = _read_source(f)
     hedge = "可能" if flag(f, "possible") else ""
+    if _text(f.get("channel")).casefold() == "output":
+        if consumer:
+            return f"{consumer} {hedge}会把{source}的内容输出到终端，其中包含凭据。"
+        return f"读取{source}的内容{hedge}会输出到终端，其中包含凭据。"
     if source == "内容":
         if consumer:
             return f"{consumer} {hedge}会读取内容，其中包含凭据。"

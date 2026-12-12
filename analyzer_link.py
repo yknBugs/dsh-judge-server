@@ -141,6 +141,7 @@ class AnalysisOutcome:
 
     level: str = "NONE"
     findings: tuple[dict[str, Any], ...] = ()
+    omitted: dict[str, int] = field(default_factory=dict)
     unavailable_reason: str | None = None
     analyzer_version: str = ""
     catalog_version: str = ""
@@ -181,11 +182,29 @@ def _analyzer_error() -> str | None:
 
 
 def _outcome_from_report(report: Any) -> AnalysisOutcome:
-    """One analyzer report -> `AnalysisOutcome`."""
+    """One analyzer report -> `AnalysisOutcome`.
+
+    The analyzer bounds each rule at a report budget and returns
+    ``omitted_findings``; turn that into a visible line so the card never
+    implies the list is complete when it is not.
+    """
     payload = report.to_dict()
+    findings = list(payload.get("findings", ()))
+    omitted = dict(payload.get("omitted_findings") or {})
+    if omitted:
+        findings.append({
+            "rule": "report-truncated",
+            "type": "judge",
+            "level": "LOW",
+            "title": "Report budget reached",
+            "detail": "The analyzer left out findings past its per-rule budget.",
+            "data": {"omitted": omitted},
+            "evidence": [],
+        })
     return AnalysisOutcome(
         level=payload.get("level", "NONE"),
-        findings=tuple(payload.get("findings", ())),
+        findings=tuple(findings),
+        omitted=omitted,
         analyzer_version=payload.get("analyzer_version", ""),
         catalog_version=payload.get("rule_catalog_version", ""),
     )

@@ -53,11 +53,15 @@ JUDGE_OWN_RULES: frozenset[str] = frozenset(
         "network-request",
         "download-content",
         "delete-outside-workspace",
+        # The analyzer's per-rule report budget leaves some findings out.
+        "report-truncated",
     }
 )
 
 #: 纯统计，不是风险：值得显示，但不构成需要审批的理由。
-INFORMATIONAL: frozenset[str] = frozenset({"write-size", "edit-size-change", "edit-no-change"})
+INFORMATIONAL: frozenset[str] = frozenset(
+    {"write-size", "edit-size-change", "edit-no-change", "report-truncated"}
+)
 
 
 def label_for(level: str) -> str:

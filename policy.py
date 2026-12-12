@@ -136,15 +136,19 @@ _FOREIGN_SHELL_MARKERS = {
 }
 
 
-def _script_note(finding: dict[str, Any]) -> str:
-    """Provenance for findings that describe a written script's future effects.
+def _script_prefix(finding: dict[str, Any]) -> str:
+    """``当脚本 /work/a.sh 运行时，`` for a script's future effects.
 
     A write tool's own findings (write-size, content syntax) name the file
     directly.  The effects of the script's code (delete/write/exec/SQL) must
-    not be read as the write tool doing them, so their line says when they
-    would happen.
+    not be read as the write tool doing them, so the line says when they would
+    happen.  The analyzer now also names a shell-written script with
+    ``script: true`` and ``script_path``.
     """
     data = finding.get("data") or {}
+    if data.get("script"):
+        script_path = data.get("script_path")
+        return f"当脚本 {script_path} 运行时，" if script_path else "当脚本运行时，"
     written_file = data.get("written_file")
     rule = str(finding.get("rule", ""))
     if not written_file or rule.startswith("content.") or rule in {
@@ -159,7 +163,28 @@ def _script_note(finding: dict[str, Any]) -> str:
     # as the consumer (python/javascript/...), which is not a runtime actor.
     if rule == "credentials.exposed" and str(data.get("consumer") or "").casefold() in LANGUAGE_COMMANDS:
         return ""
-    return f"（脚本 {written_file} 运行时）"
+    return f"当脚本 {written_file} 运行时，"
+
+
+def _remote_prefix(finding: dict[str, Any]) -> str:
+    """``在 SSH 主机 prod 上，`` / ``在容器 web 中，`` / ``在 Android 设备上，``.
+
+    The analyzer labels what runs on another machine with ``remote_run``,
+    ``remote_kind`` and ``remote_target``.  The line must not read as if it
+    happened on this machine; the prefix scopes the whole sentence.
+    """
+    data = finding.get("data") or {}
+    if not data.get("remote_run"):
+        return ""
+    kind = str(data.get("remote_kind") or "").casefold()
+    noun = {"ssh": "SSH 主机", "container": "容器", "android": "Android 设备"}.get(kind, "远端机器")
+    target = str(data.get("remote_target") or "").strip()
+    lead = "在 " if noun[:1].isascii() else "在"
+    if target:
+        tail = "中" if kind == "container" else "上"
+        return f"{lead}{noun} {target} {tail}，"
+    tail = "中" if kind == "container" else "上"
+    return f"{lead}{noun}{tail}，"
 
 
 def _render_findings(findings: list[dict[str, Any]]) -> str:
@@ -218,9 +243,10 @@ def _merge(findings: list[dict[str, Any]]) -> list[tuple[str, str, str, int]]:
         # 文案一律来自 writers.py。这里不再有"检查代码自己写句子"的分支——`filechecks` 与
         # `readchecks` 只产出规则名、等级和数据，句子与它们分开了。
         text = render(finding)
-        note = _script_note(finding)
-        if note:
-            text = f"{text[:-1]}{note}。" if text.endswith("。") else f"{text}{note}"
+        prefix = _remote_prefix(finding)
+        script_prefix = _script_prefix(finding)
+        if prefix or script_prefix:
+            text = f"{prefix}{script_prefix}{text}"
         key = (str(finding.get("rule", "")), text)
         if key not in merged:
             merged[key] = {"count": 0, "level": level, "text": text}

@@ -351,19 +351,23 @@ def w_git_repo_commit(f: Any) -> str:
     """git.repo.commit: a local commit, with amend/revert/cherry-pick/am told apart.
 
     ``detail`` is ``commit``, ``commit --amend``, ``revert``, ``cherry-pick``
-    or ``am``; each changes local history in a different way.
+    or ``am``; each changes local history in a different way.  ``repository``
+    is the repository path the finding already carries; include it so a short
+    generic sentence names where the commit happens.
     """
     possible = _possible(f)
+    repository = _text(f.get("repository")).strip()
+    where = f"在仓库 {repository} " if repository else ""
     low = _detail(f).casefold()
     if "amend" in low:
-        return f"{possible}提交本地 Git 变更，并改写最近一次提交。"
+        return f"{possible}{where}提交本地 Git 变更，并改写最近一次提交。"
     if low.startswith("revert"):
-        return f"{possible}创建一个回滚提交，撤销之前提交引入的改动。"
+        return f"{possible}{where}创建一个回滚提交，撤销之前提交引入的改动。"
     if low.startswith("cherry-pick"):
-        return f"{possible}把其他提交拣选到当前分支，并创建新的提交。"
+        return f"{possible}{where}把其他提交拣选到当前分支，并创建新的提交。"
     if low.startswith("am"):
-        return f"{possible}应用补丁邮件并创建新的提交。"
-    return f"{possible}提交本地 Git 变更。"
+        return f"{possible}{where}应用补丁邮件并创建新的提交。"
+    return f"{possible}{where}提交本地 Git 变更。"
 
 
 def w_git_repo_push(f: Any) -> str:

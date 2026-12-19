@@ -362,19 +362,36 @@ def w_execution_tool_invoked(f: Any) -> str:
 def w_execution_unknown_name(f: Any) -> str:
     """execution.unknown-name: the command is not modeled, so its behavior is unknown.
 
-    "运行未建模的命令" is the analyzer's vocabulary; the reader needs the
-    consequence instead.  When the call is only possible, the consequence is
-    still "cannot say what it does", but it belongs to a run that may not happen,
-    so the sentence keeps "可能" at the front.
+    Two different facts land in this rule.  A plain unknown command has only
+    ``program``; Python/JavaScript/PowerShell code using a module, member or
+    API the analyzer does not model also carries that exact ``api``.  The
+    generic sentence used to print only the program (``无法确认 pwsh 会做什么``)
+    and threw the useful part away.  Name the unknown module/member/API in the
+    card without talking about the implementation; for a possible run, keep
+    the hedge on using it rather than claiming the program may run.
     """
     program = _command(f)
-    if flag(f, "possible"):
+    api = _text(f.get("api"))
+    possible = flag(f, "possible")
+    if api:
+        folded = api.casefold()
+        if folded.startswith("module "):
+            module = api[len("module "):].strip()
+            kind = "相对导入的模块" if not module or module.startswith(".") else f"模块「{module}」"
+        elif api.startswith("."):
+            kind = f"成员「{api}」"
+        else:
+            kind = f" API「{api}」"
+        actor = f"{program} 代码" if program else "代码"
+        verb = "可能使用了" if possible else "使用了"
+        return f"{actor}{verb}未知的{kind}，无法确认它会做什么。"
+    if possible:
         if program:
-            return f"可能运行 {program}，但无法确认它会做什么。"
-        return "可能运行一条无法确认行为的命令。"
+            return f"可能运行未知命令 {program}，无法确认它会做什么。"
+        return "可能运行一条未知命令，无法确认它会做什么。"
     if program:
-        return f"无法确认 {program} 会做什么。"
-    return "无法确认这条命令会做什么。"
+        return f"无法确认未知命令 {program} 会做什么。"
+    return "无法确认这条未知命令会做什么。"
 
 
 def w_execution_unknown_binary(f: Any) -> str:

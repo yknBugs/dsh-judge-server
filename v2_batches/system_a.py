@@ -66,6 +66,12 @@ _SUBJECT_NOUN = {
     "security policy": "安全策略",
     "sessions": "会话信息",
     "system configuration": "系统配置",
+    "system": "系统配置和硬件信息",
+    "commands": "命令信息",
+    "modules": "已加载的模块信息",
+    "disks": "磁盘和分区信息",
+    "session": "当前会话信息",
+    "file permissions": "文件权限信息",
     "scheduled tasks": "计划任务",
     "registry": "注册表",
     "backups": "备份信息",
@@ -79,6 +85,53 @@ _SUBJECT_NOUN = {
     "ssh agent keys": "SSH 代理中的密钥",
     "journal": "日志信息",
     "gpu": "GPU 信息",
+}
+
+#: ``system.read`` often has only a coarse subject (``network``, ``system``),
+#: but the finding also names the concrete command.  These entries say what the
+#: common readers actually inspect, without pretending to know arguments the
+#: analyzer does not copy into the finding.
+_READ_COMMAND_DETAIL = {
+    "get-nettcpconnection": "TCP 连接和监听端口",
+    "get-netudpendpoint": "UDP 监听端口",
+    "get-netipaddress": "网络接口的 IP 地址",
+    "get-netadapter": "网络适配器信息",
+    "get-netipconfiguration": "网络接口配置",
+    "get-netfirewallrule": "防火墙规则",
+    "get-dnsclientserveraddress": "DNS 服务器地址",
+    "get-netroute": "路由表",
+    "netstat": "网络连接、监听端口和路由信息",
+    "ss": "套接字和网络连接",
+    "ip": "网络接口、地址和路由",
+    "ifconfig": "网络接口和地址配置",
+    "ipconfig": "网络接口和地址配置",
+    "arp": "ARP 缓存",
+    "getmac": "网络适配器的 MAC 地址",
+    "route": "路由表",
+    "get-ciminstance": "WMI/CIM 系统管理信息",
+    "get-wmiobject": "WMI/CIM 系统管理信息",
+    "get-cimclass": "WMI/CIM 类和属性信息",
+    "get-counter": "系统性能计数器",
+    "systeminfo": "操作系统和硬件配置",
+    "get-computerinfo": "计算机和操作系统配置",
+    "uname": "内核和操作系统版本",
+    "ps": "进程信息",
+    "top": "进程和资源使用情况",
+    "tasklist": "进程信息",
+    "get-process": "进程信息",
+    "free": "内存使用情况",
+    "vmstat": "内存和进程统计信息",
+    "df": "文件系统空间与挂载信息",
+    "lscpu": "CPU 信息",
+    "lsblk": "块设备和分区信息",
+    "lspci": "PCI 设备信息",
+    "lsusb": "USB 设备信息",
+    "lshw": "硬件配置信息",
+    "whoami": "当前用户和身份信息",
+    "id": "当前用户和组信息",
+    "which": "程序位置",
+    "get-command": "可用命令和程序位置",
+    "get-service": "服务状态",
 }
 
 #: ``system.settings-change`` subject -> what the sentence modifies.
@@ -265,13 +318,25 @@ def w_system_drive_write(f: Any) -> str:
 def w_system_read(f: Any) -> str:
     """system.read: a query about a part of the system that no path names.
 
-    ``subject`` is a machine code (``processes``, ``network``...), so it is
-    translated to a noun; an unrecognized code falls back to the general
-    "system information" rather than printing the code.
+    ``subject`` is a machine code (``processes``, ``network``...), translated
+    to a noun.  ``command`` names the program that reads it and is the useful
+    detail the old copy dropped: ``读取网络配置。`` becomes
+    ``用 Get-NetTCPConnection 读取 TCP 连接和监听端口。``.  For less common
+    readers the command plus the translated subject is still shown; a finding
+    with no command keeps the subject-only sentence.
     """
     hedge = "可能" if flag(f, "possible") else ""
     subject = str(f.get("subject") or "").casefold()
     noun = _SUBJECT_NOUN.get(subject, "系统信息")
+    commands = list_field(f, "commands")
+    raw_command = f.get("command") or (commands[0] if commands else "")
+    command = raw_command.strip() if isinstance(raw_command, str) else ""
+    key = command.replace("\\", "/").rsplit("/", 1)[-1].casefold().removesuffix(".exe")
+    detail = _READ_COMMAND_DETAIL.get(key)
+    if detail:
+        return _spaced(f"{hedge}用 {command} 读取{detail}") + "。"
+    if command:
+        return _spaced(f"{hedge}用 {command} 读取{noun}") + "。"
     return _spaced(f"{hedge}读取{noun}") + "。"
 
 

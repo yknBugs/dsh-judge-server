@@ -188,7 +188,7 @@ python server.py --analyzer ../python-command-inspector
 
 | 工具 | 处理 |
 | --- | --- |
-| `pwsh` / `powershell` / `cmd` / `bash` / `sh` / `shell` / `terminal` | 交给分析器；工具名直接决定 shell 方言 |
+| `pwsh` / `powershell` / `cmd` / `bash` / `sh` / `shell` / `terminal` / `shizuku_shell` | 交给分析器；工具名直接决定 shell 方言，`shizuku_shell` 按 bash 处理 |
 | `ask_user_question`、`cordis_inspect`、`create_goal`、`exit_plan_mode`、`get_goal`、`job_list`、`job_output`、`list_agents`、`list_subagent_models`、`present`、`todo_*`、`update_goal`、`send_message`、`wait_agent`、`schedule_list`、`schedule_view` | 直接 `approve`，不检查内容（纯状态或只读） |
 | `plugin_manager`、`load_workspace_dependencies` | **始终 `ask`**；不受任何自动批准上限影响。前者与工具描述“每个动作都需要批准”一致 |
 | `interrupt_agent`、`job_kill`、`schedule_create`、`schedule_edit`、`schedule_delete`、`schedule_update`、`skill`、`subagent`、`subagent_fork`、`workflow`、`ralph` | 一条 `[注意]`，默认 `ask`；放宽上限可自动批准 |

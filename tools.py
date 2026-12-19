@@ -17,6 +17,8 @@ SHELL_TOOLS: dict[str, str] = {
     "bash": "bash",
     "sh": "bash",
     "shell": "bash",
+    # Android 手机上的 shell 工具；命令语法按 bash 处理。
+    "shizuku_shell": "bash",
     "terminal": "bash",
 }
 

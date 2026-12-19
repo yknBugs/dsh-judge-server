@@ -4,9 +4,10 @@
 插件在 Manual 模式下把**单次工具调用** POST 过来，服务器返回 `approve` / `ask` / `deny` 和一段
 中文说明，插件把说明显示在审批卡片上。
 
-本仓库只包含判定服务器本身：工具分派、`write` / `edit` / `read` 的目标检查、等级到判定的映射、
-中文文案，以及 HTTP 接口。shell 命令和源码内容的语义分析交给
+本仓库只包含判定服务器本身：工具分派、`write` / `edit` / `apply_patch` / `read` 的目标检查、
+等级到判定的映射、中文文案，以及 HTTP 接口。shell 命令和源码内容的语义分析交给
 [`command_inspector`](https://github.com/yknBugs/python-command-inspector)；这里不重复它的规则目录。
+判定器只适配 `command_inspector` 的 v2 API，不再保留 v1 入口与兼容回退。
 
 服务器默认只绑定回环地址。它**不执行任何命令**，不保存会话状态，每个请求独立判定。
 
@@ -29,9 +30,14 @@
   "working_space": "D:\\projects\\app",
   "cwd": "D:\\projects\\app\\src",
   "tool": "pwsh",
-  "args": [{ "name": "command", "value": "ls" }]
+  "args": [{ "name": "command", "value": "ls" }],
+  "env": { "HOME": "/home/me", "TMPDIR": "/tmp" }
 }
 ```
+
+`env` 是可选字段：插件只从规则的白名单里取宿主环境变量，并按实际存在的值发送。判定器只会接受
+字符串到字符串的对象（名称和值都不含 NUL 且是有效 Unicode），然后把同一份映射传给分析器，
+用于 `$HOME`、`%USERPROFILE%`、`TMPDIR` 等解析。格式无效时直接 `ask`，不会静默丢掉。
 
 如果启动服务器时设置了 `--token` 或 `DSH_INSPECTOR_TOKEN`，在规则的请求头
 （`headersText`）里加一行：
@@ -126,6 +132,9 @@ python server.py --analyzer ../python-command-inspector
 `args` 推荐使用 `[{"name": …, "value": …}]` 的有序数组。也接受以工具名为键的
 `{cwd, "<tool>": {…}}` 形状；那种情况下两个目录字段是同一个值。
 
+可选的顶层 `env` 必须是 `{"变量名": "字符串值"}`。它只影响分析器据此求值的内容；不会执行、
+展开或写回宿主环境。
+
 ### `GET /healthz`
 
 返回行为版本、当前自动批准上限、分析器规则数、判定器有中文文案的规则数、分析器能力，以及本地
@@ -164,6 +173,8 @@ python server.py --analyzer ../python-command-inspector
 - `--always-ask` 下没有发现也返回 `ask`，文案仍是这句话。
 - 对工具表里那组“直接 `approve`”的工具，`--always-ask` **不会**把它们改成询问；它们直接
   `approve`，也不检查内容。
+- 对“始终 `ask`”的工具（`plugin_manager`、`load_workspace_dependencies`）以及分析器不支持
+  TypeScript 时的 `cua_run_code`，即使 `--approve-all` 也不会自动放行。
 - 未知工具、缺少必要参数的 shell / write / fetch 调用会直接 `ask`。分析器检查失败会以
   `[注意]` 报出；默认 `--skip-safe` 下也是 `ask`，但放宽到 `--report-warning` 及以上时，
   它和普通 `MEDIUM` 一样落在上限内。
@@ -178,11 +189,13 @@ python server.py --analyzer ../python-command-inspector
 | 工具 | 处理 |
 | --- | --- |
 | `pwsh` / `powershell` / `cmd` / `bash` / `sh` / `shell` / `terminal` | 交给分析器；工具名直接决定 shell 方言 |
-| `ask_user_question`、`create_goal`、`exit_plan_mode`、`get_goal`、`job_list`、`job_output`、`list_agents`、`list_subagent_models`、`present`、`todo_*`、`update_goal`、`send_message`、`wait_agent`、`schedule_list`、`schedule_view` | 直接 `approve`，不检查内容（纯状态或只读） |
-| `interrupt_agent`、`job_kill`、`plugin_manager`、`schedule_create`、`schedule_edit`、`schedule_delete`、`schedule_update`、`skill`、`subagent`、`subagent_fork`、`workflow`、`ralph` | 一条 `[注意]`，默认 `ask` |
+| `ask_user_question`、`cordis_inspect`、`create_goal`、`exit_plan_mode`、`get_goal`、`job_list`、`job_output`、`list_agents`、`list_subagent_models`、`present`、`todo_*`、`update_goal`、`send_message`、`wait_agent`、`schedule_list`、`schedule_view` | 直接 `approve`，不检查内容（纯状态或只读） |
+| `plugin_manager`、`load_workspace_dependencies` | **始终 `ask`**；不受任何自动批准上限影响。前者与工具描述“每个动作都需要批准”一致 |
+| `interrupt_agent`、`job_kill`、`schedule_create`、`schedule_edit`、`schedule_delete`、`schedule_update`、`skill`、`subagent`、`subagent_fork`、`workflow`、`ralph` | 一条 `[注意]`，默认 `ask`；放宽上限可自动批准 |
 | `web_search` | 一条 `[提示]`，写出查询词 |
 | `read` / `read_image` / `glob` / `grep` | 只检查触及范围和凭据类文件名，不解释内容 |
-| `write` / `edit` | 检查目标，并分析写入/修改后的内容 |
+| `write` / `edit` / `apply_patch` | 检查目标，并分析写入/修改后的内容；补丁会逐个文件检查 |
+| `cua_run_code` | 只有分析器真正支持 TypeScript 时才分析代码；当前 v2 库不支持，因此**始终 `ask`** |
 | `working_directory` | 省略 `cd` 按零发现处理；`cd` 跳出工作区时 `[注意]` |
 | `web_fetch` | 普通页面 `[提示]`；可能返回大段 HTML 时 `[提示]`；只有存在更省的同源端点时才 `[注意]`，并写出端点 |
 | 未登记的工具名 | `ask`，说明判定器没有它的行为模型 |
@@ -204,7 +217,7 @@ python server.py --analyzer ../python-command-inspector
 后者是 `HIGH`：默认 `--skip-safe` 和 `--report-warning` 下都会 `ask`，只有 `--approve-all`
 才会自动放行。分析器的 `name_pattern` 只留在 `data` 里供排错，不改变卡片句子。
 
-### write / edit
+### write / edit / apply_patch
 
 两者都先检查目标路径：
 
@@ -216,6 +229,12 @@ python server.py --analyzer ../python-command-inspector
 `write` 的正文和 `edit` 修改后的结果，如果扩展名/文件名/shebang 表明它是可执行或可查询的文本
 （shell、PowerShell、CMD、Python、JavaScript、SQL），会再送进分析器检查内容。其他文件按数据处理，
 不强行解释。
+
+`apply_patch` 沿用 `dsh-fs-patch` 的补丁格式和 hunk 匹配规则，并在内存中按补丁顺序模拟
+`Add File` / `Update File` / `Delete File` / `Move to`，以和 `edit` 相同的 BOM 剥离、CRLF/LF
+归一化方式匹配片段。每个目标都检查工作区边界、目标状态、UTF-8、片段匹配和字节变化；
+新增或修改后的文件正文会再一次经过内容与效果分析；删除和移动会产生单独的 `[注意]` 提醒。
+畸形补丁、缺失文件、hunk 不匹配等直接 `ask`，不会触碰磁盘。
 
 ### read / glob / grep
 
@@ -287,7 +306,7 @@ python server.py --analyzer ../python-command-inspector
 
 `--logging` 会把每次请求写进项目目录下的 `log/YYYY-MM-DD.log`，每条记录包含：
 
-- 原始请求体；
+- 请求体（顶层 `env` 只保留变量名，值记为 `<redacted>`，不把白名单里的敏感值写入磁盘）；
 - 判定文字；
 - 决定和当时的自动批准上限。
 
@@ -326,6 +345,7 @@ writers.py       卡片上每一句中文文案
 rules_zh.py      等级标签、判定器自有规则名、统计类规则集合
 analyzer_link.py 分析器的定位、导入与异常转结论
 filechecks.py    write/edit 的目标检查与内容分析
+patchchecks.py   apply_patch 的解析、hunk 模拟、目标检查与修改后内容分析
 readchecks.py    read/glob/grep 的触及范围与凭据检查
 language.py      按扩展名/文件名/shebang 判断内容语言
 localmodel.py    可选的本地模型补充说明
@@ -338,5 +358,5 @@ localmodel.py    可选的本地模型补充说明
 - 判定器能回答“某个路径是否存在/是否可读”，因此没有 token 时不要对外提供。
 - 服务器不执行命令、不保存会话状态；但为了判断目标和内容，会做只读的文件检查。
 - 除可选的本地模型外，判定器不主动联网；`web_search` / `web_fetch` 只描述调用，不代发请求。
-- 日志包含完整请求，可能含凭据、路径和会话 id，应按敏感数据保管。
+- 日志包含完整请求（环境变量值已脱敏），可能含凭据、路径和会话 id，应按敏感数据保管。
 - 判定器的结论是建议；最终是否放行由插件和用户决定。它不是沙箱，也不是通用静态分析器。

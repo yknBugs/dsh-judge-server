@@ -154,7 +154,8 @@ def _parent_path(path_text: str) -> str:
     return text[:cut]
 
 
-def _analyse(path_text: str, target: Path, content: str, report: FileReport, workspace: str) -> None:
+def _analyse(path_text: str, target: Path, content: str, report: FileReport, workspace: str,
+             env: dict[str, str] | None = None) -> None:
     """写入内容是分析器能读的语言时，把它送进分析器。
 
     **内容直接交给分析器的内容入口，不包装成命令。** 以前这里拼出一条 `printf %s '…' > '…'`
@@ -181,7 +182,7 @@ def _analyse(path_text: str, target: Path, content: str, report: FileReport, wor
     base = _parent_path(path_text) or workspace or str(target.parent)
     outcomes = []
     content_outcome = analyze_content(content, language, path_text, cwd=base,
-                                      workspace_root=workspace or base)
+                                      workspace_root=workspace or base, env=env)
     if content_outcome.reached:
         outcomes.append(content_outcome)
     else:
@@ -192,10 +193,26 @@ def _analyse(path_text: str, target: Path, content: str, report: FileReport, wor
     # as what the script would do.  This is the analyzer's own analysis, not a
     # shell wrapper.
     if language == "sql":
-        effects = analyze_sql(content, cwd=base, workspace_root=workspace or base)
+        effects = analyze_sql(content, cwd=base, workspace_root=workspace or base, env=env)
     else:
-        effects = analyze_source(content, language, path_text, cwd=base,
-                                 workspace_root=workspace or base)
+        effect_cwd, effect_workspace, local_evidence = base, workspace or base, True
+        if language == "bash" and len(base) >= 2 and base[1] == ":":
+            # The v2 API picks POSIX style for bash. A written .sh file on a
+            # Windows drive therefore needs the same /c/... view (and no disk
+            # evidence) as a bash command in policy._shell_decision(); passing
+            # the raw drive path makes the analyzer reject cwd as non-absolute.
+            def posix_drive(text: str) -> str:
+                if len(text) < 2 or text[1] != ":":
+                    return text
+                rest = text[2:].replace("\\", "/").lstrip("/")
+                return f"/{text[0].lower()}/{rest}" if rest else f"/{text[0].lower()}"
+
+            effect_cwd = posix_drive(base)
+            effect_workspace = posix_drive(workspace or base)
+            local_evidence = False
+        effects = analyze_source(content, language, path_text, cwd=effect_cwd,
+                                 workspace_root=effect_workspace, env=env,
+                                 local_evidence=local_evidence)
     if effects.reached:
         outcomes.append(effects)
     elif not outcomes:
@@ -225,14 +242,17 @@ def _analyse(path_text: str, target: Path, content: str, report: FileReport, wor
 
 
 def _resolve(path: str, cwd: str) -> str:
-    """相对路径按 cwd 拼成绝对路径，**分隔符保持原样**。
+    """把相对路径接到 cwd 下并折叠点段，**分隔符风格保持输入的样子**。
 
-    用 `_join` 而不是 `Path`/`os.path.join`：后两者按运行平台改写分隔符，会把 Linux 用户写的
-    `/srv/app/a.py` 变成 `\\srv\\app\\a.py`。
+    用 `resolve_path` 而不是 `Path`/`os.path.join`：后两者按运行平台改写分隔符，会把 Linux
+    用户写的 `/srv/app/a.py` 变成 `\\srv\\app\\a.py`。绝对路径也经 `normalise_path` 折叠，
+    这样 `../` 不能以工作区前缀通过包含性检查。
     """
-    if not cwd or (len(path) >= 2 and path[1] == ":") or path.startswith("/"):
-        return path
-    return _join(cwd, path)
+    # Collapse ``.``/``..`` before containment is checked and before the path
+    # is shown/probed: ``sub/../..`` starts with the workspace prefix but lands
+    # outside it. ``resolve_path`` keeps the separator style of ``cwd`` and
+    # handles absolute paths too. Never use a relative path as a disk target.
+    return resolve_path(path, cwd)
 
 
 def is_absolute_path(text: str) -> bool:
@@ -321,7 +341,8 @@ def resolve_path(path: str, cwd: str) -> str:
     return normalise_path(cwd.rstrip("/\\") + separator + path)
 
 
-def check_write(path: str, args: dict[str, Any], cwd: str, workspace: str = "") -> FileReport:
+def check_write(path: str, args: dict[str, Any], cwd: str, workspace: str = "",
+                env: dict[str, str] | None = None) -> FileReport:
     """`write` 的检查。
 
     `cwd` 是**解析基准**（相对路径落在哪）；`workspace` 是**工作区边界**（用户指定的目录）。
@@ -361,11 +382,12 @@ def check_write(path: str, args: dict[str, Any], cwd: str, workspace: str = "") 
                         "existing_bytes": existing if kind == FILE else None, "check": "write"})
         # 目标状态未知或不是普通文件时，内容仍要检查（写失败也不能漏掉危险内容），
         # 但不能说“将创建新文件”：那条大小陈述只对确认不存在/已存在的普通文件成立。
-        _analyse(path_text, target, content, report, boundary)
+        _analyse(path_text, target, content, report, boundary, env)
     return report
 
 
-def check_edit(path: str, args: dict[str, Any], cwd: str, workspace: str = "") -> FileReport:
+def check_edit(path: str, args: dict[str, Any], cwd: str, workspace: str = "",
+               env: dict[str, str] | None = None) -> FileReport:
     """`edit` 的检查。`cwd` 解析基准、`workspace` 工作区边界，语义同 `check_write`。"""
     boundary = workspace or cwd
     report = FileReport()
@@ -445,5 +467,5 @@ def check_edit(path: str, args: dict[str, Any], cwd: str, workspace: str = "") -
                {**counts, "before_bytes": original_bytes, "after_bytes": after_bytes,
                 "delta_bytes": after_bytes - original_bytes, "lines": len(updated.splitlines())})
 
-    _analyse(path_text, target, updated, report, boundary)
+    _analyse(path_text, target, updated, report, boundary, env)
     return report

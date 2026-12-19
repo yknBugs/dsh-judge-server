@@ -43,6 +43,13 @@ JUDGE_OWN_RULES: frozenset[str] = frozenset(
         "cwd-outside-workspace",
         "tool-needs-confirmation",
         "search-request",
+        # `apply_patch` 的多文件目标检查与补丁结构检查。
+        "patch-invalid",
+        "patch-delete-file",
+        "patch-delete-target-missing",
+        "patch-delete-target-unreadable",
+        "patch-delete-target-not-file",
+        "patch-move-file",
         # `filechecks`/`readchecks` 自己产出的规则名。它们与 v1 分析器的同名规则无关，
         # 不能因为拼写相同就当成旧目录里的条目。
         "write-outside-workspace",

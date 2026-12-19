@@ -163,6 +163,69 @@ def w_execution_unknown_syntax(f: Any) -> str:
     return "无法分析这段语法。"
 
 
+# ── execution.unresolved-syntax ──────────────────────────────────────────────
+
+_UNRESOLVED_NODE_TEXT = {
+    "group": "命令组",
+    "subshell": "子 shell",
+    "try": "try 块",
+    "for": "for 循环",
+    "if": "if 条件",
+    "if_statement": "if 语句",
+    "variable": "变量",
+    "word": "词",
+    "set statement inside another": "嵌套 Set 语句",
+}
+
+
+def _unresolved_syntax_text(description: str) -> str:
+    """Turn ``Python If at line 3 (and 1 more)`` into a Chinese subject.
+
+    The analyzer's description names a language and a syntax-tree construct.
+    Only the language and line/count are kept as facts; known node kinds get
+    their Chinese name, and an unknown node becomes the generic 语法结构.
+    """
+    text = description.strip()
+    more = re.search(r" \(and (\d+) more\)$", text, re.IGNORECASE)
+    if more:
+        text = text[:more.start()].rstrip()
+    line = re.search(r" at line (\d+)$", text, re.IGNORECASE)
+    if line:
+        text = text[:line.start()].rstrip()
+    language = ""
+    construct = text
+    match = re.match(r"^(bash|pwsh|cmd|Python|JavaScript|SQL)\s+(.+)$", text, re.IGNORECASE)
+    if match:
+        raw_language, construct = match.group(1), match.group(2).strip()
+        language = {"bash": "bash", "pwsh": "PowerShell", "cmd": "CMD", "python": "Python",
+                    "javascript": "JavaScript", "sql": "SQL"}[raw_language.casefold()]
+    if construct.casefold().startswith("grammar node "):
+        node = construct[len("grammar node "):].strip()
+        construct_text = f"未建模语法节点「{node}」" if node else "未建模语法节点"
+    else:
+        construct_text = _UNRESOLVED_NODE_TEXT.get(construct.casefold(), "语法结构")
+    if language:
+        space = " " if construct_text[:1].isascii() else ""
+        subject = f"{language} 的{space}{construct_text}"
+    else:
+        subject = construct_text
+    where: list[str] = []
+    if line:
+        where.append(f"第 {line.group(1)} 行")
+    if more:
+        where.append(f"另有 {more.group(1)} 处同类结构")
+    tail = f"（{'，'.join(where)}）" if where else ""
+    return f"{subject}{tail}"
+
+
+def w_execution_unresolved_syntax(f: Any) -> str:
+    """execution.unresolved-syntax: syntax the analysis never processed."""
+    detail = str(f.get("description") or "").strip()
+    if not detail:
+        return "没有检查到某段语法，无法确定这部分会做什么。"
+    return f"没有检查到 {_unresolved_syntax_text(detail)}，无法确定这部分会做什么。"
+
+
 # ── execution.syntax-error ───────────────────────────────────────────────────
 
 #: The shell's or interpreter's message, as far as it is a message rather than
@@ -392,6 +455,7 @@ WRITERS = {
     "execution.ambiguous": w_execution_ambiguous,
     "execution.broken": w_execution_broken,
     "execution.unknown-syntax": w_execution_unknown_syntax,
+    "execution.unresolved-syntax": w_execution_unresolved_syntax,
     "execution.syntax-error": w_execution_syntax_error,
     "execution.suspicious": w_execution_suspicious,
     "execution.self-termination": w_execution_self_termination,

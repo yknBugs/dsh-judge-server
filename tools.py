@@ -25,6 +25,7 @@ SHELL_TOOLS: dict[str, str] = {
 ALWAYS_APPROVE: frozenset[str] = frozenset(
     {
         "ask_user_question",
+        "cordis_inspect",
         "create_goal",
         "exit_plan_mode",
         "get_goal",
@@ -67,7 +68,6 @@ ALWAYS_APPROVE: frozenset[str] = frozenset(
 CONFIRM_TOOLS: dict[str, str] = {
     "interrupt_agent": "中断另一个 agent",
     "job_kill": "终止一个后台任务",
-    "plugin_manager": "管理插件（安装、启用或卸载）",
     "ralph": "循环执行直到成功",
     # 定时任务会写持久化的提醒表，和 `schedule_list`/`schedule_view` 不是一类。
     "schedule_create": "新建定时任务",
@@ -78,6 +78,15 @@ CONFIRM_TOOLS: dict[str, str] = {
     "subagent": "派生子 agent",
     "subagent_fork": "从当前会话派生 agent",
     "workflow": "运行多 agent 编排脚本",
+}
+
+#: Tools that always require a person, regardless of the auto-approve ceiling.
+#: `plugin_manager` says every action requires approval unless the session has
+#: full access; in a manual session the judge must therefore never auto-approve
+#: it. `load_workspace_dependencies` is explicitly in this group by policy.
+ALWAYS_ASK: dict[str, str] = {
+    "load_workspace_dependencies": "加载工作区依赖（获取 Python、Node.js 与库路径）",
+    "plugin_manager": "管理插件（安装、启用或卸载）",
 }
 
 #: 搜索类：查询词会发到外部服务，内容本身没有可审查的部分，也没有明确的"更好端点"可言。
@@ -113,12 +122,18 @@ def policy_for(tool: str) -> ToolPolicy:
         return ToolPolicy("approve", "不改变任何状态，直接放行")
     if name in CONFIRM_TOOLS:
         return ToolPolicy("confirm", CONFIRM_TOOLS[name])
+    if name in ALWAYS_ASK:
+        return ToolPolicy("always_ask", ALWAYS_ASK[name])
     if name in SEARCH_TOOLS:
         return ToolPolicy("search", SEARCH_TOOLS[name])
     if name in READ_TOOLS:
         return ToolPolicy("read", "只读访问，检查触及范围")
     if name in WRITE_TOOLS:
         return ToolPolicy("write", "写入文件，检查内容与目标")
+    if name == "apply_patch":
+        return ToolPolicy("apply_patch", "按补丁检查写入、修改、移动与删除")
+    if name == "cua_run_code":
+        return ToolPolicy("cua", "分析器支持 TypeScript 时检查代码，否则交给人")
     if name in CWD_TOOLS:
         return ToolPolicy("cwd", "更改会话工作目录，检查是否跳出工作区")
     if name == "web_fetch":

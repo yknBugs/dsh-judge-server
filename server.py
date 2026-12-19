@@ -1,8 +1,8 @@
 """HTTP surface for the judge, matching the manual-approval plugin's judge action.
 
-The plugin POSTs `{"cwd": "...", "<toolName>": {<args>}}` and reads any JSON body at its
-configured `decisionPath` / `reasonPath`. Both default to `decision` / `reason`, which is what
-this returns.
+The plugin POSTs context (`session_id`, `working_space`, `cwd`), the tool name and ordered
+`args`, plus an optional whitelist-selected `env` object. It reads any JSON body at its configured
+`decisionPath` / `reasonPath`; both default to `decision` / `reason`, which is what this returns.
 
 Loopback by default. A token is optional there and mandatory on any other bind, because an
 address reachable from the network without a token is a judge anyone can ask, and a judge is
@@ -43,7 +43,10 @@ CLEAN_VERDICT = "本次调用未发现风险。"
 #:     where `cwd` is the CURRENT directory and `working_space` the user-designated project.
 #:     A judge that only knows the old map shape would silently ask everything, so the number
 #:     is bumped to make that queryable from `/healthz`.
-DECISION_BEHAVIOUR = 3
+#: 4 — the request may carry a top-level `env` whitelist map, which is forwarded to the analyzer;
+#:     new DSH tools (`apply_patch`, `cua_run_code`, `cordis_inspect`, ...) and the v2-only
+#:     analyzer contract are understood. `env` values are redacted from the on-disk request log.
+DECISION_BEHAVIOUR = 4
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
 
@@ -196,6 +199,20 @@ def _level_name_long(level: int) -> str:
     return str(level)
 
 
+def _log_safe_document(document: dict[str, Any]) -> dict[str, Any]:
+    """Copy a request for the audit log with whitelisted env values redacted.
+
+    The plugin may be configured to forward a sensitive variable name; the
+    judge needs the value to analyze a call, but the on-disk log must not keep
+    it. Keep the names so an operator can still see which variables were sent.
+    """
+    logged = dict(document)
+    env = logged.get("env")
+    if isinstance(env, dict):
+        logged["env"] = {str(name): "<redacted>" for name in env}
+    return logged
+
+
 def _write_log(document: dict[str, Any], result: Decision, level: int) -> None:
     """把一次请求写成一份日志。
 
@@ -210,7 +227,7 @@ def _write_log(document: dict[str, Any], result: Decision, level: int) -> None:
         f"--- {stamp.isoformat(timespec='seconds')}  decision={result.decision}  "
         f"auto-approve={_level_name_long(level)}",
         "请求:",
-        json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True),
+        json.dumps(_log_safe_document(document), ensure_ascii=False, indent=2, sort_keys=True),
         "判定:",
         result.reason or "(无文字)",
         "",

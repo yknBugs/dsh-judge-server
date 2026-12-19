@@ -1207,6 +1207,15 @@ def w_write_outside_workspace(f: Finding) -> str:
     tail = f" {name}" if name else ""
     cwd = f.cwd
     prefix = "可能" if f.get("possible") else ""
+    if str(f.get("check")) == "patch":
+        action = str(f.get("patch_action") or "修改")
+        if cwd and name:
+            return f"补丁要{action}的文件 {name} 不在当前工作区 {cwd} 内。"
+        if cwd:
+            return f"补丁要{action}的文件不在当前工作区 {cwd} 内。"
+        if name:
+            return f"{prefix}补丁要{action}的文件 {name} 在工作区外。"
+        return f"{prefix}补丁要{action}的文件在工作区外。"
     if str(f.get("check")) == "edit":
         if cwd:
             possible = "可能" if f.get("possible") else ""
@@ -2621,6 +2630,51 @@ def w_edit_no_change(f: Finding) -> str:
     return "待替换文本与替换文本一致，这次编辑不会改变任何内容。"
 
 
+def w_patch_invalid(f: Finding) -> str:
+    """patch-invalid"""
+    reason = str(f.get("reason") or "补丁格式无法识别").strip().rstrip("。")
+    return f"补丁无法检查：{reason}。"
+
+
+def w_patch_delete_file(f: Finding) -> str:
+    """patch-delete-file"""
+    if f.target:
+        return f"补丁将删除文件 {f.target}。"
+    return "补丁将删除一个文件。"
+
+
+def w_patch_delete_target_missing(f: Finding) -> str:
+    """patch-delete-target-missing"""
+    if f.target:
+        return f"补丁要删除的文件 {f.target} 不存在。"
+    return "补丁要删除的文件不存在。"
+
+
+def w_patch_delete_target_unreadable(f: Finding) -> str:
+    """patch-delete-target-unreadable"""
+    reason = str(f.get("reason") or "读取失败")
+    if f.target:
+        return f"无法确认补丁要删除的文件 {f.target} 是否存在（{reason}）。"
+    return f"无法确认补丁要删除的文件是否存在（{reason}）。"
+
+
+def w_patch_delete_target_not_file(f: Finding) -> str:
+    """patch-delete-target-not-file"""
+    if f.target:
+        return f"补丁要删除的 {f.target} 不是普通文件，无法删除。"
+    return "补丁要删除的目标不是普通文件，无法删除。"
+
+
+def w_patch_move_file(f: Finding) -> str:
+    """patch-move-file"""
+    destination = f.get("destination")
+    if f.target and destination:
+        return f"补丁将把文件 {f.target} 移动到 {destination}。"
+    if f.target:
+        return f"补丁将移动文件 {f.target}。"
+    return "补丁将移动一个文件。"
+
+
 def w_command_tool_mismatch(f: Finding) -> str:
     """command-tool-mismatch
 
@@ -2744,6 +2798,12 @@ RULE_WRITERS: dict[str, Any] = {
     "edit-fragment-missing": w_edit_fragment_missing,
     "edit-fragment-ambiguous": w_edit_fragment_ambiguous,
     "edit-no-change": w_edit_no_change,
+    "patch-invalid": w_patch_invalid,
+    "patch-delete-file": w_patch_delete_file,
+    "patch-delete-target-missing": w_patch_delete_target_missing,
+    "patch-delete-target-unreadable": w_patch_delete_target_unreadable,
+    "patch-delete-target-not-file": w_patch_delete_target_not_file,
+    "patch-move-file": w_patch_move_file,
     "command-tool-mismatch": w_command_tool_mismatch,
     "cwd-outside-workspace": w_cwd_outside_workspace,
     "tool-needs-confirmation": w_tool_needs_confirmation,
@@ -2781,6 +2841,8 @@ for _judge_rule in (
     "edit-target-missing", "edit-target-not-utf8", "edit-target-unreadable",
     "write-target-unreadable", "edit-empty-fragment", "edit-fragment-missing",
     "edit-fragment-ambiguous", "edit-no-change", "command-tool-mismatch",
+    "patch-invalid", "patch-delete-file", "patch-delete-target-missing",
+    "patch-delete-target-unreadable", "patch-delete-target-not-file", "patch-move-file",
     "cwd-outside-workspace", "tool-needs-confirmation", "search-request",
     # Produced by the judge's own write/edit/read checks, not by the analyzer.
     "write-outside-workspace", "read-outside-workspace",
@@ -2852,4 +2914,3 @@ def render(finding: dict[str, Any]) -> str:
 
 def known_writers() -> frozenset[str]:
     return frozenset(RULE_WRITERS)
-

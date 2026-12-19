@@ -15,9 +15,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from analyzer_link import analyze_command
+from analyzer_link import analyze_command, analyze_content, analyze_source, supported_language
 from filechecks import check_edit, check_write, is_absolute_path, resolve_path, within_workspace
 from localmodel import enabled as model_enabled, note_for
+from patchchecks import check_apply_patch
 from readchecks import check_read
 from rules_zh import INFORMATIONAL, JUDGE_ERROR_RULE, LEVEL_ORDER, label_for
 from tools import ToolPolicy, policy_for, shell_dialect
@@ -365,7 +366,7 @@ def _call_cwd(args: dict, cwd: str) -> str:
 
 
 def _shell_decision(tool: str, args: dict, cwd: str, workspace: str = "",
-                    auto_approve: bool = False) -> Decision:
+                    auto_approve: bool = False, env: dict[str, str] | None = None) -> Decision:
     boundary = workspace or cwd
     call_cwd = _call_cwd(args, cwd)
     dialect = shell_dialect(tool) or "bash"
@@ -399,7 +400,7 @@ def _shell_decision(tool: str, args: dict, cwd: str, workspace: str = "",
         target_workspace = _windows_cwd(boundary, allow_posix=posix_powershell)
 
     outcome = analyze_command(command, target_cwd, shell=dialect, local_evidence=evidence,
-                              workspace_root=target_workspace)
+                              workspace_root=target_workspace, env=env)
     if not outcome.reached:
         # The shell/dialect combination itself was rejected. That is information about the call,
         # not a crash, and it is reported as such.
@@ -445,7 +446,7 @@ def _outside_workspace_tokens(command: str, workspace: str) -> list[dict[str, An
 
 
 def _write_decision(tool: str, args: dict, cwd: str, workspace: str = "",
-                    auto_approve: bool = False) -> Decision:
+                    auto_approve: bool = False, env: dict[str, str] | None = None) -> Decision:
     path = args.get("file_path") or args.get("filePath") or args.get("path") or ""
     if not isinstance(path, str) or not path:
         return Decision("ask", CLEAN)
@@ -456,10 +457,76 @@ def _write_decision(tool: str, args: dict, cwd: str, workspace: str = "",
     if not base and not is_absolute_path(path):
         return Decision("ask", "无法确定相对路径的基准目录（请求没有提供 cwd 或 working_space），无法检查目标。")
     if tool.lower() == "edit":
-        report = check_edit(path, args, base, workspace)
+        report = check_edit(path, args, base, workspace, env)
     else:
-        report = check_write(path, args, base, workspace)
+        report = check_write(path, args, base, workspace, env)
     return _conclude(report.findings, (tool, args, base), auto_approve)
+
+
+def _apply_patch_decision(tool: str, args: dict, cwd: str, workspace: str = "",
+                          auto_approve: bool = False,
+                          env: dict[str, str] | None = None) -> Decision:
+    """Validate every operation in an ``apply_patch`` call without applying it.
+
+    The patch parser/hunk simulation mirrors DSH's ``dsh-fs-patch``, including
+    the BOM/CRLF-normalized view used by ``edit``. Each touched target gets the
+    same local checks, and every resulting file body is sent through the same
+    content/effect analysis as an ``edit`` would be.
+    """
+    base = cwd or workspace
+    report = check_apply_patch(args, cwd, workspace, env)
+    return _conclude(report.findings, (tool, args, base), auto_approve)
+
+
+def _cua_decision(tool: str, args: dict, cwd: str, workspace: str = "",
+                  auto_approve: bool = False,
+                  env: dict[str, str] | None = None) -> Decision:
+    """Judge ``cua_run_code`` only when the analyzer can parse TypeScript.
+
+    The current v2 analyzer has no TypeScript front end. Falling back to its
+    JavaScript parser would be a guess about code containing type syntax, so an
+    unsupported language always asks, independent of the auto-approve ceiling.
+    """
+    code = args.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return Decision("ask", "没有给出要检查的 TypeScript 代码，无法判断 cua_run_code 会做什么。")
+    language = supported_language("typescript")
+    if language is None:
+        return Decision("ask", "分析器目前不支持静态分析 TypeScript，无法检查 cua_run_code 要执行的代码。")
+    base = cwd or workspace
+    if not base:
+        return Decision("ask", "无法确定相对路径的基准目录（请求没有提供 cwd 或 working_space），无法检查 cua_run_code。")
+    boundary = workspace or cwd
+
+    outcomes = []
+    content_outcome = analyze_content(code, language, "cua_run_code.ts", cwd=base,
+                                      workspace_root=boundary, env=env)
+    if content_outcome.reached:
+        outcomes.append(content_outcome)
+    effects = analyze_source(code, language, "cua_run_code.ts", cwd=base,
+                             workspace_root=boundary, env=env)
+    if effects.reached:
+        outcomes.append(effects)
+    if not outcomes:
+        reason = effects.unavailable_reason or content_outcome.unavailable_reason or "分析器不可用"
+        return Decision("ask", f"无法检查 cua_run_code 的 TypeScript 代码：{reason}")
+
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for outcome in outcomes:
+        for finding in outcome.findings:
+            data = dict(finding.get("data") or {})
+            rule = str(finding.get("rule", ""))
+            key = (rule, json.dumps(data, sort_keys=True, ensure_ascii=False, default=str))
+            if key in seen:
+                continue
+            seen.add(key)
+            findings.append({**finding, "data": data})
+    if any(f.get("rule") == "content.written-source-syntax-error" for f in findings):
+        findings = [f for f in findings if f.get("rule") not in {
+            "execution.syntax-error", "execution.unsupported-syntax", "execution.unresolved-syntax",
+        }]
+    return _conclude(findings, (tool, args, base), auto_approve)
 
 
 def _read_decision(tool: str, args: dict, cwd: str, workspace: str = "",
@@ -621,7 +688,7 @@ def _fetch_shape(url: str) -> tuple[bool, str, str]:
 
 
 #: 请求体里的**上下文**字段。它们不是工具名，扫描"哪个键是工具"时要跳过。
-_DOCUMENT_CONTEXT_KEYS = frozenset({"cwd", "working_space", "session_id", "tool", "args"})
+_DOCUMENT_CONTEXT_KEYS = frozenset({"cwd", "working_space", "session_id", "tool", "args", "env"})
 
 
 def _args_from_pairs(raw: Any) -> dict[str, Any]:
@@ -645,6 +712,34 @@ def _args_from_pairs(raw: Any) -> dict[str, Any]:
         if isinstance(name, str) and name:
             args[name] = entry.get("value")
     return args
+
+
+def document_env(document: dict[str, Any]) -> tuple[dict[str, str], str | None]:
+    """Top-level ``env`` from a judge request -> only valid string pairs.
+
+    The plugin sends an explicit, whitelist-selected object. This is a trust
+    boundary in the other direction too: a malformed object must not be
+    silently dropped (dropping it could change a path from known to unknown),
+    so callers fail closed to an unconditional ask. Values never appear in the
+    error sentence.
+    """
+    raw = document.get("env")
+    if raw is None:
+        return {}, None
+    if not isinstance(raw, dict):
+        return {}, "请求中的环境变量格式无效：env 必须是对象。"
+    env: dict[str, str] = {}
+    for name, value in raw.items():
+        if (not isinstance(name, str) or not name or not isinstance(value, str)
+                or "\x00" in name or "\x00" in value):
+            return {}, "请求中的环境变量格式无效：名称和值必须是不含 NUL 的字符串。"
+        try:
+            name.encode("utf-8")
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return {}, "请求中的环境变量格式无效：名称和值必须是有效的 Unicode 文本。"
+        env[name] = value
+    return env, None
 
 
 def document_facts(document: dict[str, Any]) -> tuple[str, dict[str, Any], str, str]:
@@ -683,7 +778,8 @@ def decide(document: dict[str, Any], auto_approve: Any = None) -> Decision:
     进来，而不是改全局状态，所以调用方可以按请求选择。接受参数名/等级名/整数/旧布尔，
     统一由 `normalise_auto_approve` 归一。
 
-    请求体有两种形状（见 `document_facts`），这里只管分派。
+    请求体有两种形状（见 `document_facts`），这里只管分派。顶层 `env` 是
+    `document_env` 的独立输入：只有字符串名值对才会进入分析器。
     """
     auto_approve = normalise_auto_approve(auto_approve)
     tool, args, cwd, workspace = document_facts(document)
@@ -697,14 +793,27 @@ def decide(document: dict[str, Any], auto_approve: Any = None) -> Decision:
         # does not override that — there is nothing to be careful about, and the instruction was
         # that they are never inspected.
         return Decision("approve", CLEAN)
+    if policy.family == "always_ask":
+        # These tools require an explicit human decision regardless of the
+        # auto-approve ceiling; a higher ceiling must not turn them into an
+        # automatic allow.
+        return Decision("ask", _line(1, "MEDIUM", f"{policy.note}。"))
+
+    env, env_error = document_env(document)
+    if env_error is not None:
+        return Decision("ask", env_error)
     if policy.family == "confirm":
         return _confirm_decision(tool, policy, auto_approve)
     if policy.family == "search":
         return _search_decision(tool, args, policy, auto_approve)
     if policy.family == "shell":
-        return _shell_decision(tool, args, cwd, workspace, auto_approve)
+        return _shell_decision(tool, args, cwd, workspace, auto_approve, env)
     if policy.family == "write":
-        return _write_decision(tool, args, cwd, workspace, auto_approve)
+        return _write_decision(tool, args, cwd, workspace, auto_approve, env)
+    if policy.family == "apply_patch":
+        return _apply_patch_decision(tool, args, cwd, workspace, auto_approve, env)
+    if policy.family == "cua":
+        return _cua_decision(tool, args, cwd, workspace, auto_approve, env)
     if policy.family == "read":
         return _read_decision(tool, args, cwd, workspace, auto_approve)
     if policy.family == "cwd":

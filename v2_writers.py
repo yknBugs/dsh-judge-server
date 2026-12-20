@@ -555,3 +555,6 @@ V2_WRITERS.update(_GITHUB_WRITERS)
 from v2_batches.android import WRITERS as _ANDROID_WRITERS  # noqa: E402
 
 V2_WRITERS.update(_ANDROID_WRITERS)
+from v2_batches.infrastructure import WRITERS as _INFRASTRUCTURE_WRITERS  # noqa: E402
+
+V2_WRITERS.update(_INFRASTRUCTURE_WRITERS)

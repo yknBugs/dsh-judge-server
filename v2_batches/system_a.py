@@ -70,8 +70,24 @@ _SUBJECT_NOUN = {
     "commands": "命令信息",
     "modules": "已加载的模块信息",
     "disks": "磁盘和分区信息",
+    "processors": "处理器信息",
+    "kernel modules": "内核模块信息",
+    "crash dumps": "崩溃转储信息",
+    "locale": "区域设置",
+    "time zone": "时区设置",
+    "devices": "设备信息",
+    "power settings": "电源设置",
     "session": "当前会话信息",
     "file permissions": "文件权限信息",
+    "wsl distributions": "WSL 发行版的列表和运行状态",
+    "wsl distribution files": "WSL 发行版的文件",
+    "system service": "系统服务状态",
+    "system services": "系统服务列表",
+    "every system service": "所有系统服务的状态",
+    "system property": "系统属性",
+    "system properties": "系统属性列表",
+    "wifi state": "Wi-Fi 状态",
+    "airplane mode": "飞行模式状态",
     "scheduled tasks": "计划任务",
     "registry": "注册表",
     "backups": "备份信息",
@@ -132,6 +148,16 @@ _READ_COMMAND_DETAIL = {
     "which": "程序位置",
     "get-command": "可用命令和程序位置",
     "get-service": "服务状态",
+    "dmesg": "内核环形缓冲区日志",
+    "journalctl": "systemd 日志",
+    "logcat": "Android 日志",
+    "getprop": "Android 系统属性",
+    "hostnamectl": "主机名和系统信息",
+    "timedatectl": "系统时间和时区配置",
+    "localectl": "区域设置和键盘布局",
+    "loginctl": "登录会话信息",
+    "coredumpctl": "崩溃转储信息",
+    "sw_vers": "macOS 版本信息",
 }
 
 #: ``system.settings-change`` subject -> what the sentence modifies.
@@ -152,6 +178,16 @@ _SETTING_NOUN = {
     "accounts": "账户设置",
     "journal": "日志设置",
     "gpu": "GPU 设置",
+    "machine information": "主机硬件信息",
+    "time zone": "时区",
+    "clock synchronization": "时钟同步设置",
+    "locale": "系统区域设置",
+    "keyboard layout": "键盘布局",
+    "sessions": "会话设置",
+    "devices": "设备设置",
+    "power settings": "电源设置",
+    "kernel log": "内核日志设置",
+    "logs": "日志设置",
 }
 
 #: Concrete operations the analyzer writes into ``setting`` for settings it
@@ -172,6 +208,19 @@ _SETTING_TEXT = {
     "--vacuum-size": "把日志压缩到设定的大小以内",
     "-pl": "调整 GPU 的功耗上限",
     "interface ip set address": "修改网络接口的地址设置",
+    "dns cache": "清除 DNS 缓存",
+    "lock-sessions": "锁定所有用户会话",
+    "udevadm trigger": "触发 udev 设备事件并重新应用设备规则",
+    "udev daemon": "重新加载 udev 规则或重启设备管理服务",
+    "console level 1": "将内核控制台日志级别设为 1",
+    "console messages": "切换内核控制台消息输出",
+    "sensor limits": "修改硬件传感器限值",
+    "--setsclk": "设置 GPU 时钟频率",
+    "--resetclocks": "重置 GPU 时钟频率",
+    "buffer size": "修改日志缓冲区大小",
+    "/resync": "立即重新同步系统时钟",
+    "-h off": "关闭系统休眠",
+    "-h on": "开启系统休眠",
 }
 
 #: ``system.service-change`` settings that are operations, not unit names.
@@ -231,6 +280,20 @@ def w_system_process_termination(f: Any) -> str:
     return _spaced(line) + "。"
 
 
+def _wsl_power_host(host: str) -> str:
+    """Turn the analyzer's English WSL host label into a Chinese object."""
+    folded = host.casefold()
+    if folded == "every wsl distribution":
+        return "所有 WSL 发行版"
+    if folded in {"the default wsl distribution", "default wsl distribution"}:
+        return "默认 WSL 发行版"
+    prefix = "the wsl distribution "
+    if folded.startswith(prefix):
+        name = host[len(prefix):].strip()
+        return f"WSL 发行版 {name}" if name else "WSL 发行版"
+    return ""
+
+
 def w_system_power_change(f: Any) -> str:
     """system.power-change: a power transition, on this computer or another.
 
@@ -242,15 +305,21 @@ def w_system_power_change(f: Any) -> str:
     operation = str(f.get("operation") or "").casefold()
     raw_host = f.get("host")
     host = "" if raw_host in (None, "") else str(raw_host)
+    command = str(f.get("command") or "").casefold()
 
     if operation == "logoff":
+        if command == "loginctl":
+            return _spaced(f"{hedge}结束 loginctl 指定的用户会话或用户进程，相关程序会随之终止") + "。"
         where = f"{host} 上的" if host else "当前"
         return _spaced(f"{hedge}注销{where}用户会话") + "。"
 
     # 重启和关机用及物动词，睡眠类用“让…进入…”，两者都是日常说法。
     direct = {"reboot": "重启", "poweroff": "关闭"}
+    wsl_host = _wsl_power_host(host) if host else ""
     if operation in direct:
         verb = direct[operation]
+        if wsl_host:
+            return _spaced(f"{hedge}{verb}{wsl_host}") + "。"
         if host:
             return _spaced(f"{hedge}{verb}另一台计算机 {host}") + "。"
         return _spaced(f"{hedge}{verb}这台计算机") + "。"
@@ -262,9 +331,13 @@ def w_system_power_change(f: Any) -> str:
     }.get(operation)
 
     if action is None:
+        if wsl_host:
+            return _spaced(f"{hedge}更改{wsl_host}的电源状态") + "。"
         if host:
             return _spaced(f"{hedge}更改另一台计算机 {host} 的电源状态") + "。"
         return _spaced(f"{hedge}更改这台计算机的电源状态") + "。"
+    if wsl_host:
+        return _spaced(f"{hedge}让{wsl_host}{action}") + "。"
     if host:
         return _spaced(f"{hedge}让另一台计算机 {host} {action}") + "。"
     return _spaced(f"{hedge}让这台计算机{action}") + "。"
@@ -284,6 +357,27 @@ def w_system_umount(f: Any) -> str:
     if target:
         return _spaced(f"{hedge}卸载文件系统 {target}，其中的文件将无法访问") + "。"
     return _spaced(f"{hedge}卸载文件系统，其中的文件将无法访问") + "。"
+
+
+def w_system_mount(f: Any) -> str:
+    """system.mount: a filesystem or share is attached over a path."""
+    hedge = "可能" if flag(f, "possible") else ""
+    raw_source = f.get("source")
+    source = "" if raw_source in (None, "") else str(raw_source).strip()
+    label_prefix = "the filesystem labeled "
+    if source.casefold().startswith(label_prefix):
+        source = f"标签为 {source[len(label_prefix):].strip()} 的文件系统"
+    raw_target = f.get("target")
+    target = "" if raw_target in (None, "") else str(raw_target).strip()
+    if flag(f, "all"):
+        return _spaced(f"{hedge}挂载系统启动配置中列出的所有文件系统，相关挂载点原有内容会被遮住") + "。"
+    if source and target:
+        return _spaced(f"{hedge}把 {source} 挂载到 {target}，该目录下原有的文件会被挂载内容遮住") + "。"
+    if source:
+        return _spaced(f"{hedge}把 {source} 挂载到空闲驱动器，该驱动器原有的内容会被挂载内容遮住") + "。"
+    if target:
+        return _spaced(f"{hedge}在 {target} 挂载文件系统，该目录下原有的文件会被挂载内容遮住") + "。"
+    return _spaced(f"{hedge}挂载文件系统，挂载点原有的内容会被遮住") + "。"
 
 
 def w_system_drive_read(f: Any) -> str:
@@ -333,6 +427,11 @@ def w_system_read(f: Any) -> str:
     command = raw_command.strip() if isinstance(raw_command, str) else ""
     key = command.replace("\\", "/").rsplit("/", 1)[-1].casefold().removesuffix(".exe")
     detail = _READ_COMMAND_DETAIL.get(key)
+    if key == "wsl":
+        if subject == "wsl distributions":
+            detail = "WSL 发行版的列表和运行状态"
+        elif subject == "wsl distribution files":
+            detail = "WSL 发行版的文件"
     if detail:
         return _spaced(f"{hedge}用 {command} 读取{detail}") + "。"
     if command:
@@ -352,6 +451,15 @@ def w_system_settings_change(f: Any) -> str:
     subject = str(f.get("subject") or "").casefold()
     raw_setting = f.get("setting")
     setting = "" if raw_setting in (None, "") else str(raw_setting)
+
+    if subject == "wsl default distribution":
+        return _spaced(f"{hedge}把默认 WSL 发行版设为「{setting}」") + "。" if setting else _spaced(f"{hedge}修改默认 WSL 发行版") + "。"
+    if subject == "wsl default wsl version":
+        return _spaced(f"{hedge}把默认 WSL 版本设为「{setting}」") + "。" if setting else _spaced(f"{hedge}修改默认 WSL 版本") + "。"
+    if subject == "wsl wsl version of a distribution":
+        return _spaced(f"{hedge}修改 WSL 发行版「{setting}」使用的版本") + "。" if setting else _spaced(f"{hedge}修改 WSL 发行版的版本") + "。"
+    if subject == "wsl a distribution's settings":
+        return _spaced(f"{hedge}修改 WSL 发行版「{setting}」的设置") + "。" if setting else _spaced(f"{hedge}修改 WSL 发行版的设置") + "。"
 
     known = _SETTING_TEXT.get(setting.casefold())
     if known:
@@ -373,6 +481,8 @@ def w_system_settings_change(f: Any) -> str:
         if setting.startswith(("/", "-")) or "=" in setting:
             return _spaced(f"{hedge}修改网络设置，操作是「{setting}」") + "。"
         return _spaced(f"{hedge}修改网络设置") + "。"
+    if subject == "power settings" and setting.casefold().startswith(("/setactive", "-setactive")):
+        return _spaced(f"{hedge}切换当前电源计划") + "。"
 
     noun = _SETTING_NOUN.get(subject, "系统设置")
     if setting:
@@ -395,7 +505,7 @@ def w_system_service_change(f: Any) -> str:
     if subject == "scheduled task":
         kind = "计划任务"
         effect = "计划运行的内容和运行时机随之改变"
-    elif subject == "user service":
+    elif subject in {"user service", "user services"}:
         kind = "用户服务"
         effect = "后台运行的内容和启动时机随之改变"
     else:
@@ -412,6 +522,11 @@ def w_system_service_change(f: Any) -> str:
 
     raw_setting = f.get("setting")
     setting = "" if raw_setting in (None, "") else str(raw_setting)
+    if subject == "user services" and str(f.get("command") or "").casefold() == "loginctl":
+        who = setting or (names[0] if names else "")
+        if who:
+            return _spaced(f"{hedge}为用户 {who} 开启 linger，使其退出登录后用户服务仍继续运行") + "。"
+        return _spaced(f"{hedge}开启 linger，使用户退出登录后用户服务仍继续运行") + "。"
     operation = _SERVICE_OPERATION_TEXT.get(setting)
     if operation and names in ([], [setting]):
         # systemctl daemon-reload and friends: the setting is the verb, not a
@@ -474,6 +589,7 @@ def w_system_registry_change(f: Any) -> str:
 WRITERS = {
     "system.process-termination": w_system_process_termination,
     "system.power-change": w_system_power_change,
+    "system.mount": w_system_mount,
     "system.umount": w_system_umount,
     "system.drive-read": w_system_drive_read,
     "system.drive-write": w_system_drive_write,

@@ -178,6 +178,9 @@ def _remote_prefix(finding: dict[str, Any]) -> str:
     if not data.get("remote_run"):
         return ""
     kind = str(data.get("remote_kind") or "").casefold()
+    if kind == "wsl":
+        target = str(data.get("remote_target") or "").strip()
+        return f"在 WSL 发行版 {target} 中，" if target else "在默认 WSL 发行版中，"
     noun = {"ssh": "SSH 主机", "container": "容器", "android": "Android 设备"}.get(kind, "远端机器")
     target = str(data.get("remote_target") or "").strip()
     lead = "在 " if noun[:1].isascii() else "在"

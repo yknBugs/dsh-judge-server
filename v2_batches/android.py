@@ -105,6 +105,20 @@ def w_android_settings_read(f: Any) -> str:
         if name:
             return f"{hedge}读取 Android 应用操作 {name}。"
         return f"{hedge}读取 Android 应用操作。"
+    if subject == "system service":
+        return f"{hedge}读取 Android 系统服务 {name} 的状态。" if name else f"{hedge}读取 Android 系统服务的状态。"
+    if subject == "system services":
+        return f"{hedge}列出 Android 系统服务。"
+    if subject == "every system service":
+        return f"{hedge}读取所有 Android 系统服务的状态。"
+    if subject == "system properties":
+        return f"{hedge}读取 Android 系统属性列表。"
+    if subject == "system property":
+        return f"{hedge}读取 Android 系统属性 {name}。" if name else f"{hedge}读取 Android 系统属性。"
+    if subject == "wifi state":
+        return f"{hedge}读取 Android Wi-Fi 状态。"
+    if subject == "airplane mode":
+        return f"{hedge}读取 Android 飞行模式状态。"
     return f"{hedge}读取 Android 状态。"
 
 
@@ -136,6 +150,34 @@ def w_android_settings_change(f: Any) -> str:
         return f"{hedge}清除 Android 应用 {name} 的缓存{user}。"
     if subject == "app links":
         return f"{hedge}修改 Android 应用链接设置（值 {name}）{user}。"
+    if subject == "system property":
+        if value is None:
+            return f"{hedge}修改 Android 系统属性 {name}{user}。"
+        return f"{hedge}把 Android 系统属性 {name} 设为「{value}」{user}。"
+    if subject in {"battery optimization exemption added", "battery optimization exemption removed"}:
+        app = _app(f)
+        action = "加入" if subject.endswith(" added") else "移出"
+        return f"{hedge}将 Android 应用 {app} {action}电池优化白名单。" if app else f"{hedge}修改 Android 电池优化白名单。"
+    if subject == "battery state":
+        return f"{hedge}修改 Android 电池状态属性 {name}{user}。" if name else f"{hedge}修改 Android 电池状态{user}。"
+    if subject == "battery statistics":
+        return f"{hedge}重置 Android 电池统计信息{user}。" if name == "--reset" else f"{hedge}修改 Android 电池统计信息{user}。"
+    if subject == "device idle (Doze) state":
+        return f"{hedge}修改 Android Doze 状态（{name}）{user}。"
+    if subject == "saved wifi networks":
+        return f"{hedge}忘记 Android 已保存的 Wi-Fi 网络{user}。" if name == "forget-network" else f"{hedge}修改 Android 已保存的 Wi-Fi 网络（{name}）{user}。"
+    if subject == "wifi":
+        if name in {"enabled", "disabled"}:
+            return f"{hedge}{'启用' if name == 'enabled' else '停用'} Android 的 Wi-Fi{user}。"
+        return f"{hedge}修改 Android Wi-Fi 状态（{name}）{user}。"
+    if subject == "airplane mode":
+        if name in {"enable", "disable"}:
+            return f"{hedge}{'开启' if name == 'enable' else '关闭'} Android 的飞行模式{user}。"
+        return f"{hedge}修改 Android 飞行模式状态（{name}）{user}。"
+    if subject == "bluetooth":
+        if name in {"enable", "disable"}:
+            return f"{hedge}{'启用' if name == 'enable' else '停用'} Android 的蓝牙{user}。"
+        return f"{hedge}修改 Android 蓝牙状态（{name}）{user}。"
     return f"{hedge}修改 Android 设置{user}。"
 
 
@@ -160,6 +202,10 @@ def w_android_security_policy_change(f: Any) -> str:
         return f"{hedge}修改 Android 用户限制 {name}{detail}{user}，调试或验证保护可能随之改变。"
     if subject == "permission enforcement":
         return f"{hedge}修改 Android 权限强制设置 {name}{user}。"
+    if subject == "system property":
+        if value is None:
+            return f"{hedge}修改 Android 系统属性 {name}{user}，调试或验证保护可能随之改变。"
+        return f"{hedge}把 Android 系统属性 {name} 设为「{value}」{user}，调试或验证保护可能随之改变。"
     return f"{hedge}修改 Android 安全策略{user}。"
 
 

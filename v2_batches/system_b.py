@@ -36,9 +36,68 @@ _PACKAGE_SUBJECTS = {
     "programs": "程序",
     "powershell module": "PowerShell 模块",
     ".net packages or tools": ".NET 软件包或工具",
+    ".net packages": ".NET 软件包",
+    ".net workloads": ".NET 工作负载",
+    ".net package sources, packages or workloads": ".NET 包源、软件包或工作负载",
     "conda packages, environments or configuration": "conda 的软件包、环境或配置",
     "gh extensions": "gh 扩展",
     "editor extension": "编辑器扩展",
+    "rust packages": "Rust 软件包",
+    "go packages": "Go 软件包",
+    "ruby gems": "Ruby gems",
+    "php packages": "PHP 软件包",
+    "maven packages": "Maven 软件包",
+    "gradle packages": "Gradle 软件包",
+    "nuget": "NuGet 软件包",
+    "terraform providers and modules": "Terraform 的 providers 和 modules",
+    "pulumi plugins": "Pulumi 插件",
+    "gcloud components": "gcloud 组件",
+    "az extensions": "az 扩展",
+}
+
+#: Package-related subjects that are configuration/tool state, not an ecosystem.
+_PACKAGE_CONFIG_SUBJECTS = {
+    "go environment": "Go 环境配置",
+    "gem sources": "gem 源配置",
+    "bundler configuration": "Bundler 配置",
+    "pyproject.toml": "pyproject.toml 配置",
+    "poetry configuration": "Poetry 配置",
+    "composer configuration": "Composer 配置",
+    "nuget package sources": "NuGet 包源",
+    "nuget configuration": "NuGet 配置",
+    "nuget caches": "NuGet 缓存",
+    "the local maven repository": "本地 Maven 仓库",
+    "pom.xml or the local maven repository": "Maven 项目配置或本地仓库",
+    "the gradle build": "Gradle 构建配置",
+    "package lists": "软件包列表",
+    "package sources": "软件包源配置",
+    "package signing keys": "软件包签名密钥",
+    "package database": "软件包数据库",
+    "solution membership": "解决方案成员",
+    "package file database": "软件包文件数据库",
+    "terraform providers and modules": "Terraform providers 和 modules 配置",
+    "pulumi plugins": "Pulumi 插件",
+    "gcloud components": "gcloud 组件",
+    "az extensions": "az 扩展",
+}
+
+#: Settings that are operations on a project, not package names.
+_PACKAGE_OPERATION_TEXT = {
+    "update": "更新软件包索引或已安装的软件包",
+    "fetch": "刷新软件包元数据",
+    "vendor": "把依赖复制到项目的 vendor 目录",
+    "generate-lockfile": "生成依赖锁定文件",
+    "lock": "更新依赖锁定文件",
+    "new": "创建新的包项目",
+    "init": "初始化包项目",
+    "fmt": "格式化项目文件",
+    "fix": "自动修复项目文件",
+    "dump-autoload": "重新生成 Composer 自动加载文件",
+    "restore": "还原项目依赖",
+    "package": "构建项目包",
+    "patch": "更新项目版本号（patch）",
+    "minor": "更新项目版本号（minor）",
+    "major": "更新项目版本号（major）",
 }
 
 #: Windows elevators default to an administrator; the rest default to root.
@@ -222,6 +281,12 @@ def w_system_free_space_wipe(f: Any) -> str:
 def w_system_event_log_clear(f: Any) -> str:
     """system.event-log-clear: a named log is cleared and its audit trail lost."""
     possible = "可能" if flag(f, "possible") else ""
+    command = str(f.get("command") or "").casefold()
+    subject = str(f.get("subject") or "").casefold()
+    if command == "dmesg" or subject == "kernel log":
+        return f"{possible}清除内核环形缓冲区的日志，之前的启动和内核消息会被丢弃。"
+    if command == "logcat":
+        return f"{possible}清除 Android 的日志缓冲区，之前的日志会被丢弃。"
     log = _setting(f)
     known = _EVENT_LOGS.get(log.casefold())
     if known:
@@ -240,9 +305,23 @@ def w_system_package_install(f: Any) -> str:
     upgrade, and ``.`` means the current project.
     """
     possible = "可能" if flag(f, "possible") else ""
-    subject = f.get("subject")
+    subject = str(f.get("subject") or "")
+    folded_subject = subject.casefold()
     ecosystem = _ecosystem(subject)
     setting = _setting(f)
+    if folded_subject == "wsl distribution":
+        name = setting or "未指定名称的"
+        return f"{possible}安装 WSL 发行版 {name}。" if setting else f"{possible}安装 WSL 发行版。"
+    if folded_subject == "wsl":
+        return f"{possible}更新 WSL 运行环境。"
+    if folded_subject == "ruby gems" and setting.casefold() == "installed gems":
+        return f"{possible}更新已安装的 Ruby gems。"
+    if folded_subject == "the local maven repository" and setting.casefold() == "the project":
+        return f"{possible}构建当前项目并安装到本地 Maven 仓库。"
+    if folded_subject == "terraform providers and modules" and setting.casefold() == "from the configuration":
+        return f"{possible}根据 Terraform 配置安装 providers 和 modules。"
+    if folded_subject == "pulumi plugins" and setting.casefold().startswith("resource "):
+        return f"{possible}安装 Pulumi 资源插件 {setting[len('resource '):]}。"
     if not setting:
         return f"{possible}安装{_after_verb(ecosystem)}。"
     folded = setting.casefold()
@@ -250,6 +329,8 @@ def w_system_package_install(f: Any) -> str:
         return f"{possible}安装 npm 项目的 package.json 中的依赖。"
     if folded.startswith("from "):
         source = setting[len("from "):].strip()
+        if source.casefold() == "the configuration":
+            return f"{possible}根据配置安装{_after_verb(_dependency_noun(ecosystem))}。"
         if source:
             return f"{possible}安装 {source} 中声明的{_after_verb(_dependency_noun(ecosystem))}。"
     if folded == "system upgrade":
@@ -275,6 +356,10 @@ def w_system_package_uninstall(f: Any) -> str:
         if setting.casefold().startswith(prefix):
             setting = setting[len(prefix):].strip()
             break
+    if subject.casefold() == "wsl distribution":
+        if setting:
+            return f"{possible}卸载并删除 WSL 发行版 {setting}，发行版中的文件会一并丢失。"
+        return f"{possible}卸载并删除 WSL 发行版，发行版中的文件会一并丢失。"
     if setting:
         return (f"{possible}卸载{_after_verb(ecosystem)} {_package_names(setting)}，"
                 "依赖它的程序或项目可能无法运行。")
@@ -303,6 +388,25 @@ def w_system_package_change(f: Any) -> str:
         if setting:
             return f"{possible}更新或修改 conda 的软件包、环境或配置 {setting}。"
         return f"{possible}更新或修改 conda 的软件包或环境。"
+    if folded_subject == "wsl":
+        return f"{possible}更新 WSL 运行环境。"
+    config_noun = _PACKAGE_CONFIG_SUBJECTS.get(folded_subject)
+    if config_noun:
+        if setting:
+            return f"{possible}修改{_after_verb(config_noun)}{_quoted(setting)}。"
+        return f"{possible}修改{_after_verb(config_noun)}。"
+    operation = _PACKAGE_OPERATION_TEXT.get(setting.casefold())
+    if operation:
+        return f"{possible}{operation}。"
+    command = str(f.get("command") or "").casefold()
+    if command == "snap" and setting:
+        return f"{possible}修改 snap 软件包「{setting}」的启用或禁用状态。"
+    if command == "nuget" and setting.casefold().endswith(".sln"):
+        return f"{possible}还原 .NET 解决方案 {setting} 的依赖。"
+    if command == "apt" and setting.casefold() in {"clean", "autoclean"}:
+        return f"{possible}清理 apt 的软件包缓存。"
+    if command in {"dnf", "yum"} and setting.isdigit():
+        return f"{possible}修改 {command} 的历史记录 {setting}。"
     if setting.casefold().startswith("package "):
         setting = setting[len("package "):].strip()
     if setting == "package.json":

@@ -526,6 +526,9 @@ def _code_subject(subject: str, command: str) -> str:
             if " of package.json" in script:
                 script = script[:script.index(" of package.json")].strip()
                 where = "package.json 中"
+            elif " of composer.json" in script:
+                script = script[:script.index(" of composer.json")].strip()
+                where = "composer.json 中"
             else:
                 where = ""
             line = f"{where}名为 {script} 的脚本"
@@ -534,6 +537,45 @@ def _code_subject(subject: str, command: str) -> str:
             return f"{line}的内容"
         if tail.startswith("the module "):
             return f"模块 {tail[len('the module '):].strip()} 的内容"
+        if tail.startswith("the project's build and test code ("):
+            code = tail[len("the project's build and test code ("):].rstrip(")")
+            return f"{actor} 的项目构建和测试代码（{code}）"
+        if tail.startswith("the project's build code ("):
+            code = tail[len("the project's build code ("):].rstrip(")")
+            return f"{actor} 的项目构建代码（{code}）"
+        if tail.startswith("the plugins of "):
+            manifest, marker, goal = tail[len("the plugins of "):].partition(" and the project's tests (")
+            if marker:
+                return f"{manifest} 中的插件和项目测试（{goal.rstrip(')')}）"
+            return f"{manifest} 中的插件"
+        if tail.startswith("the build script ") and " and the tasks " in tail:
+            script, _, tasks = tail[len("the build script "):].partition(" and the tasks ")
+            return f"{script} 中的构建脚本和任务 {tasks}"
+        if tail.startswith("the app "):
+            name = tail[len("the app "):].strip()
+            return f"应用 {name} 的内容" if name else "应用的内容"
+        if tail.startswith("the program "):
+            return f"程序 {tail[len('the program '):].strip()}"
+        if tail.startswith("the tool "):
+            return f"工具 {tail[len('the tool '):].strip()}"
+        if tail.startswith("the goal "):
+            return f"构建目标 {tail[len('the goal '):].strip()}"
+        if tail.startswith("the task "):
+            return f"项目任务 {tail[len('the task '):].strip()}"
+        if tail.startswith("the init script "):
+            return f"初始化脚本 {tail[len('the init script '):].strip()} 的内容"
+        if tail.startswith("the file "):
+            return f"文件 {tail[len('the file '):].strip()} 的内容"
+        if tail == "the //go:generate commands":
+            return "//go:generate 指令指定的命令"
+        if tail == "the .NET program":
+            return ".NET 程序"
+        if tail == "run":
+            return f"{actor} 要运行的项目程序"
+        if tail == "shell":
+            return f"{actor} 启动的交互式 shell"
+        if tail.startswith("exec "):
+            return f"{actor} 通过 exec 启动的 {tail[len('exec '):].strip()} 命令"
         if tail.startswith("the subcommand "):
             return f"{actor} 的子命令 {tail[len('the subcommand '):].strip()}"
         if tail.startswith("the initializer "):

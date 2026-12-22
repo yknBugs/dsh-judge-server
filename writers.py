@@ -66,6 +66,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from v2_helpers import readable_target
+
 from rules_zh import LEVEL_LABEL, JUDGE_ERROR_RULE, INFORMATIONAL, label_for
 
 __all__ = [
@@ -1247,7 +1249,7 @@ def _flag(f: Finding, *names: str) -> bool:
 def _target_list(f: Finding) -> list[str]:
     raw = f.data.get("targets")
     if isinstance(raw, (list, tuple)):
-        return [str(item) for item in raw if item not in (None, "")]
+        return [readable_target(str(item)) for item in raw if item not in (None, "")]
     return [f.target] if f.target else []
 
 
@@ -1528,7 +1530,7 @@ def w_permissions_too_broad(f: Finding) -> str:
 def w_file_list_outside(f: Finding) -> str:
     """file.list.outside-workspace"""
     prefix = "可能" if f.get("possible") else ""
-    return f"{prefix}列出工作目录外的目录 {f.target}。"
+    return f"{prefix}列出工作目录外的目录 {readable_target(f.target)}。"
 
 
 def w_file_search_outside(f: Finding) -> str:

@@ -6,6 +6,7 @@ optional words, the target list, the folder note).
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 #: How many targets a card line may list before it says "等 N 个".  The JSON
@@ -14,6 +15,64 @@ DEFAULT_LIMIT = 20
 #: Total characters a list may occupy before it stops.  Windows paths are long;
 #: counting only items would still produce a 500-character line.
 DEFAULT_CHARS = 120
+
+
+def readable_target(item: str) -> str:
+    """A machine placeholder inside a path that has a known Chinese wording."""
+    return str(item).replace("<safe a file the source lacks>", "<源中不存在的文件>")
+
+
+_SAFE_DEVICE = re.compile(r"<safe (.*?)>")
+_PHYSICAL_DRIVE = re.compile(r"\\\\\.\\PhysicalDrive(\d+)")
+_PARTITION = re.compile(r"partition (\d+) of (.+)")
+
+
+def readable_device(raw: Any) -> str:
+    """Describe a disk/volume target without its English machine placeholder.
+
+    PowerShell's Storage cmdlets and DiskPart can name a disk that has no
+    known number (a piped disk, a drive letter's disk, a mounted image).  The
+    analyzer marks those with ``<safe ...>``; this turns each known description
+    into Chinese.  A real device path (``\\\\.\\PhysicalDrive1``) is unchanged.
+    """
+    text = "" if raw in (None, "") else str(raw).strip()
+    partition = _PARTITION.fullmatch(text)
+    if partition:
+        number, parent = partition.groups()
+        disk = _PHYSICAL_DRIVE.fullmatch(parent)
+        if disk:
+            return f"物理磁盘 {disk.group(1)} 的第 {number} 个分区"
+        return f"{readable_device(parent)} 的第 {number} 个分区"
+    match = _SAFE_DEVICE.search(text)
+    if not match:
+        return text
+    description = match.group(1).strip()
+    while description.startswith(("the ", "a ")):
+        description = description.split(" ", 1)[1]
+    if description.startswith("drive of "):
+        source = description[len("drive of "):].strip()
+        if source == "disk image":
+            return "磁盘映像挂载的驱动器（盘符未知）"
+        if "/" in source or "\\" in source:
+            return f"磁盘映像 {source} 挂载的驱动器（盘符未知）"
+        return f"{source} 对应的驱动器（盘符未知）"
+    if description.startswith("disk holding "):
+        return f"{description[len('disk holding '):].strip()} 所在的磁盘（编号未知）"
+    if description.startswith("disk of "):
+        return f"{description[len('disk of '):].strip()} 所在的磁盘（编号未知）"
+    if description.startswith("disk piped to "):
+        return f"{description[len('disk piped to '):].strip()} 通过管道收到的磁盘（编号未知）"
+    if description.startswith("volume piped to "):
+        return f"{description[len('volume piped to '):].strip()} 通过管道收到的卷（盘符未知）"
+    if description == "disk not known":
+        return "编号未知的磁盘"
+    if description.startswith("disk "):
+        return "编号未知的磁盘"
+    if description.startswith("volume "):
+        return f"卷 {description[len('volume '):].strip()}（盘符未知）"
+    if description in {"partition", "volume", "disk image"}:
+        return {"partition": "一个分区", "volume": "一个卷", "disk image": "一个磁盘映像"}[description]
+    return "编号或盘符未知的设备"
 
 
 def flag(f: Any, *names: str) -> bool:
@@ -49,7 +108,8 @@ def join(items: list[str], limit: int = DEFAULT_LIMIT,
     """
     shown: list[str] = []
     used = 0
-    for item in items:
+    for raw in items:
+        item = readable_target(raw)
         extra = len(item) + (1 if shown else 0)
         if shown and (len(shown) >= limit or used + extra > chars):
             break
@@ -105,8 +165,8 @@ def quoted_list(f: Any, *, limit: int = DEFAULT_LIMIT,
     items = list_field(f, "targets")
     parts: list[str] = []
     used = 0
-    for item in items:
-        piece = f"「{item}」"
+    for raw in items:
+        piece = f"「{readable_target(raw)}」"
         extra = len(piece) + (1 if parts else 0)
         if parts and (len(parts) >= limit or used + extra > chars):
             break

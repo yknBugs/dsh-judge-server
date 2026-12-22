@@ -517,6 +517,14 @@ def _code_subject(subject: str, command: str) -> str:
             return f"包 {tail[len('the program of the package '):].strip()} 中的程序"
         if tail.startswith("code of the package from "):
             return f"从 {tail[len('code of the package from '):].strip()} 下载的包中的代码"
+        if tail == "the script of every workspace":
+            return "每个工作区软件包中要运行的脚本的内容"
+        if tail.startswith("the script of the workspace "):
+            name = tail[len("the script of the workspace "):].strip()
+            return f"工作区 {name} 中要运行的脚本的内容" if name else "工作区中要运行的脚本的内容"
+        if tail.startswith("the DiskPart command "):
+            command = tail[len("the DiskPart command "):].strip()
+            return f"DiskPart 命令 {command} 的作用" if command else "DiskPart 命令的作用"
         if tail.startswith("the script "):
             script = tail[len("the script "):].strip()
             argument = ""

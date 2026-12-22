@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from v2_helpers import flag, list_field
+from v2_helpers import flag, list_field, readable_device
 
 
 #: 中文与拉丁字母/数字的边界；卡片文案一贯在这两侧留一个空格。
@@ -29,6 +29,11 @@ _CJK_LATIN_BOUNDARY = re.compile(
 def _spaced(text: str) -> str:
     """在中文和拉丁字之间补空格，已有空格与标点旁边都不动。"""
     return _CJK_LATIN_BOUNDARY.sub(" ", text) if text else text
+
+
+def _noun_gap(text: str) -> str:
+    """Prefix a Latin object with the space Chinese needs; leave Chinese alone."""
+    return f" {text}" if text[:1].isascii() else text
 
 
 #: ``system.registry-change`` 里真正是注册表路径的前缀；其余（如
@@ -158,6 +163,24 @@ _READ_COMMAND_DETAIL = {
     "loginctl": "登录会话信息",
     "coredumpctl": "崩溃转储信息",
     "sw_vers": "macOS 版本信息",
+    "get-disk": "磁盘和分区信息",
+    "get-volume": "卷和文件系统信息",
+    "clear-disk": "受影响的磁盘和分区信息",
+    "initialize-disk": "受影响的磁盘和分区信息",
+    "new-partition": "受影响的磁盘和分区信息",
+    "remove-partition": "受影响的磁盘和分区信息",
+    "resize-partition": "受影响的磁盘和分区信息",
+    "set-disk": "受影响的磁盘和分区信息",
+    "set-partition": "受影响的磁盘和分区信息",
+    "format-volume": "受影响的卷信息",
+    "optimize-volume": "受影响的磁盘和分区信息",
+    "repair-volume": "受影响的卷信息",
+    "mount-diskimage": "受影响的磁盘映像信息",
+    "dismount-diskimage": "受影响的磁盘映像信息",
+    "stop-process": "受影响的进程信息",
+    "stop-service": "受影响的服务状态",
+    "set-itemproperty": "受影响的注册表项信息",
+    "uninstall-module": "已安装的 PowerShell 模块信息",
 }
 
 #: ``system.settings-change`` subject -> what the sentence modifies.
@@ -188,6 +211,7 @@ _SETTING_NOUN = {
     "power settings": "电源设置",
     "kernel log": "内核日志设置",
     "logs": "日志设置",
+    "disks": "磁盘设置",
 }
 
 #: Concrete operations the analyzer writes into ``setting`` for settings it
@@ -221,6 +245,16 @@ _SETTING_TEXT = {
     "/resync": "立即重新同步系统时钟",
     "-h off": "关闭系统休眠",
     "-h on": "开启系统休眠",
+    "isoffline": "修改磁盘的联机或脱机状态",
+    "isreadonly": "修改磁盘或分区的只读状态",
+    "nodefaultdriveletter": "修改该分区是否自动分配驱动器号",
+    "online disk": "将选中的磁盘设为联机",
+    "offline disk": "将选中的磁盘设为脱机",
+    "attributes disk clear readonly": "清除磁盘的只读属性",
+    "attributes volume clear readonly": "清除卷的只读属性",
+    "automount enable": "启用自动挂载",
+    "automount disable": "禁用自动挂载",
+    "automount scrub": "清理自动挂载留下的旧挂载点记录",
 }
 
 #: ``system.service-change`` settings that are operations, not unit names.
@@ -353,9 +387,11 @@ def w_system_umount(f: Any) -> str:
     if flag(f, "all"):
         return _spaced(f"{hedge}卸载所有已挂载的文件系统，其中的文件将无法访问") + "。"
     raw_target = f.get("target")
-    target = "" if raw_target in (None, "") else str(raw_target)
+    target = readable_device(raw_target)
     if target:
-        return _spaced(f"{hedge}卸载文件系统 {target}，其中的文件将无法访问") + "。"
+        if "（盘符未知）" in target or target.startswith("磁盘映像"):
+            return _spaced(f"{hedge}卸载{target}，其中的文件将无法访问") + "。"
+        return _spaced(f"{hedge}卸载文件系统{_noun_gap(target)}，其中的文件将无法访问") + "。"
     return _spaced(f"{hedge}卸载文件系统，其中的文件将无法访问") + "。"
 
 
@@ -367,17 +403,31 @@ def w_system_mount(f: Any) -> str:
     label_prefix = "the filesystem labeled "
     if source.casefold().startswith(label_prefix):
         source = f"标签为 {source[len(label_prefix):].strip()} 的文件系统"
+    source = {
+        "a partition": "一个分区",
+        "a volume": "一个卷",
+        "a disk image": "一个磁盘映像",
+    }.get(source.casefold(), source)
     raw_target = f.get("target")
     target = "" if raw_target in (None, "") else str(raw_target).strip()
     if flag(f, "all"):
         return _spaced(f"{hedge}挂载系统启动配置中列出的所有文件系统，相关挂载点原有内容会被遮住") + "。"
+    if "<safe the drive of " in target and source:
+        return _spaced(f"{hedge}把{_noun_gap(source)}挂载为驱动器（盘符未知），该驱动器原有的文件会被挂载内容遮住") + "。"
+    target = readable_device(target)
     if source and target:
-        return _spaced(f"{hedge}把 {source} 挂载到 {target}，该目录下原有的文件会被挂载内容遮住") + "。"
+        return _spaced(f"{hedge}把{_noun_gap(source)}挂载到{_noun_gap(target)}，该目录下原有的文件会被挂载内容遮住") + "。"
     if source:
-        return _spaced(f"{hedge}把 {source} 挂载到空闲驱动器，该驱动器原有的内容会被挂载内容遮住") + "。"
+        return _spaced(f"{hedge}把{_noun_gap(source)}挂载到空闲驱动器，该驱动器原有的内容会被挂载内容遮住") + "。"
     if target:
-        return _spaced(f"{hedge}在 {target} 挂载文件系统，该目录下原有的文件会被挂载内容遮住") + "。"
+        return _spaced(f"{hedge}在{_noun_gap(target)}挂载文件系统，该目录下原有的文件会被挂载内容遮住") + "。"
     return _spaced(f"{hedge}挂载文件系统，挂载点原有的内容会被遮住") + "。"
+
+
+def _device_subject(raw_target: Any) -> str:
+    target = readable_device(raw_target)
+    raw = "" if raw_target in (None, "") else str(raw_target)
+    return f"设备 {target}" if target and raw.startswith("\\\\") and "<safe " not in raw else target
 
 
 def w_system_drive_read(f: Any) -> str:
@@ -389,9 +439,9 @@ def w_system_drive_read(f: Any) -> str:
     """
     hedge = "可能" if flag(f, "possible") else ""
     raw_target = f.get("target")
-    target = "" if raw_target in (None, "") else str(raw_target)
+    target = _device_subject(raw_target)
     if target:
-        return _spaced(f"{hedge}直接读取设备 {target} 的原始字节，绕过文件权限") + "。"
+        return _spaced(f"{hedge}直接读取{target}的原始字节，绕过文件权限") + "。"
     return _spaced(f"{hedge}直接读取设备的原始字节，绕过文件权限") + "。"
 
 
@@ -403,9 +453,9 @@ def w_system_drive_write(f: Any) -> str:
     """
     hedge = "可能" if flag(f, "possible") else ""
     raw_target = f.get("target")
-    target = "" if raw_target in (None, "") else str(raw_target)
+    target = _device_subject(raw_target)
     if target:
-        return _spaced(f"{hedge}直接向设备 {target} 写入原始字节，绕过文件权限，可能摧毁其上的文件系统") + "。"
+        return _spaced(f"{hedge}直接向{target}写入原始字节，绕过文件权限，可能摧毁其上的文件系统") + "。"
     return _spaced(f"{hedge}直接向设备写入原始字节，绕过文件权限，可能摧毁其上的文件系统") + "。"
 
 

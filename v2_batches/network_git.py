@@ -65,11 +65,17 @@ def _shown(text: str) -> str:
     return text
 
 
+#: Names of built-in registries the analyzer spells in English.
+_DESTINATIONS = {
+    "the PowerShell Gallery": "PowerShell 官方模块库",
+}
+
+
 def _destination(f: Any) -> str:
     """The destination from ``values``, or ``host`` when the list is empty."""
     items = [item.strip() for item in list_field(f, "values") if item.strip()]
     if items:
-        return "、".join(_shown(item) for item in items)
+        return "、".join(_DESTINATIONS.get(item) or _shown(item) for item in items)
     return _text(f.get("host"))
 
 
@@ -132,7 +138,8 @@ def w_network_request(f: Any) -> str:
             return f"{possible}{actor}在 {destination} 上监听网络连接。"
         return f"{possible}{actor}在本地端口上监听网络连接。"
     if destination:
-        return f"{possible}{actor}向 {destination} 发起网络请求。"
+        gap = " " if destination[-1:].isascii() else ""
+        return f"{possible}{actor}向 {destination}{gap}发起网络请求。"
     return f"{possible}{actor}发起网络请求。"
 
 

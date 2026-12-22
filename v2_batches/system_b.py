@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from v2_helpers import flag, list_field
+from v2_helpers import flag, list_field, readable_device
 
 #: The security policy families the analyzer names, in Chinese.
 _SECURITY_SUBJECTS = {
@@ -98,6 +98,14 @@ _PACKAGE_OPERATION_TEXT = {
     "patch": "更新项目版本号（patch）",
     "minor": "更新项目版本号（minor）",
     "major": "更新项目版本号（major）",
+}
+
+#: ``go clean`` flags that empty a named cache.
+_GO_CACHE_TEXT = {
+    "-cache": "构建缓存",
+    "-modcache": "模块缓存",
+    "-testcache": "测试缓存",
+    "-fuzzcache": "模糊测试缓存",
 }
 
 #: Windows elevators default to an administrator; the rest default to root.
@@ -238,7 +246,9 @@ def w_system_account_change(f: Any) -> str:
 def w_system_volume_format(f: Any) -> str:
     """system.volume-format: formatting erases every file on the volume."""
     possible = "可能" if flag(f, "possible") else ""
-    volume = _setting(f)
+    volume = readable_device(_setting(f))
+    if volume and volume.startswith("物理磁盘 "):
+        return f"{possible}格式化{volume}，该分区上的数据会被全部清除。"
     if volume:
         return f"{possible}格式化卷 {volume}，卷上的数据会被全部清除。"
     return f"{possible}格式化卷，卷上的数据会被全部清除。"
@@ -272,7 +282,9 @@ def w_system_backup_delete(f: Any) -> str:
 def w_system_free_space_wipe(f: Any) -> str:
     """system.free-space-wipe: free space is overwritten, so deleted data stays gone."""
     possible = "可能" if flag(f, "possible") else ""
-    target = _setting(f)
+    target = readable_device(_setting(f))
+    if target and target.startswith("物理磁盘 "):
+        return f"{possible}覆写{target}的空闲空间，已删除的数据无法恢复。"
     if target:
         return f"{possible}覆写 {target} 所在卷的空闲空间，已删除的数据无法恢复。"
     return f"{possible}覆写卷的空闲空间，已删除的数据无法恢复。"
@@ -322,6 +334,10 @@ def w_system_package_install(f: Any) -> str:
         return f"{possible}根据 Terraform 配置安装 providers 和 modules。"
     if folded_subject == "pulumi plugins" and setting.casefold().startswith("resource "):
         return f"{possible}安装 Pulumi 资源插件 {setting[len('resource '):]}。"
+    if setting.casefold() == "packages listed in the brewfile":
+        return f"{possible}安装 Brewfile 中列出的软件包。"
+    if setting.casefold() == "packages listed in a file":
+        return f"{possible}安装文件中列出的软件包。"
     if not setting:
         return f"{possible}安装{_after_verb(ecosystem)}。"
     folded = setting.casefold()
@@ -352,6 +368,8 @@ def w_system_package_uninstall(f: Any) -> str:
     subject = str(f.get("subject") or "")
     ecosystem = _ecosystem(subject)
     setting = _setting(f)
+    if setting.casefold() == "packages not in the brewfile":
+        return f"{possible}卸载不在 Brewfile 中的软件包，依赖它们的程序或项目可能无法运行。"
     for prefix in ("uninstall ", "remove ", "delete "):
         if setting.casefold().startswith(prefix):
             setting = setting[len(prefix):].strip()
@@ -390,6 +408,11 @@ def w_system_package_change(f: Any) -> str:
         return f"{possible}更新或修改 conda 的软件包或环境。"
     if folded_subject == "wsl":
         return f"{possible}更新 WSL 运行环境。"
+    if folded_subject == "go caches":
+        names = [_GO_CACHE_TEXT.get(token, f"「{token}」") for token in setting.split() if token]
+        if names:
+            return f"{possible}清理 Go 的{'、'.join(names)}。"
+        return f"{possible}清理 Go 的缓存。"
     config_noun = _PACKAGE_CONFIG_SUBJECTS.get(folded_subject)
     if config_noun:
         if setting:

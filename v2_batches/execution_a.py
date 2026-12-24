@@ -470,6 +470,21 @@ def _code_subject(subject: str, command: str) -> str:
     if subject.startswith("the module "):
         return f"模块 {subject[len('the module '):].strip()} 的内容"
     if subject.startswith("eval of "):
+        inner = subject[len("eval of "):].strip()
+        if inner.startswith("<") and inner.endswith(">"):
+            described = inner[1:-1].strip()
+            if described.startswith("nonempty "):
+                described = described[len("nonempty "):]
+            if described == "recipes run by the shell" or described.startswith("recipes run by the shell "):
+                shell = described[len("recipes run by the shell"):].strip()
+                if not shell or shell.casefold() == "not known":
+                    return "make 在未指定的 shell 中要运行的构建命令"
+                return f"make 在 {shell} 中要运行的构建命令"
+            if described.startswith("recipes run with the shell flags "):
+                flags = described[len("recipes run with the shell flags "):].strip()
+                return f"make 以 shell 参数 {flags} 要运行的构建命令"
+            if described == "recipes run with shell flags not known":
+                return "make 在未知 shell 参数下要运行的构建命令"
         return f"由 eval 执行的代码{_quoted(subject[len('eval of '):])}"
     if subject.startswith("Start-Process "):
         return f"由 Start-Process 启动的程序{_quoted(subject[len('Start-Process '):])}"
@@ -619,9 +634,15 @@ def _code_subject(subject: str, command: str) -> str:
             return f"{actor} 从输入中读取的编辑器命令"
         if tail.startswith("editor commands "):
             return f"{actor} 的编辑器命令{_quoted(tail[len('editor commands '):])}"
+        if tail == "the makefile on standard input":
+            return f"{actor} 从标准输入读取的 Makefile 的内容"
+        if tail.startswith("the makefile in "):
+            return f"{actor} 在 {tail[len('the makefile in '):].strip()} 中读取的 Makefile 的内容"
+        if tail.startswith("the makefile "):
+            return f"{actor} 读取的 Makefile {tail[len('the makefile '):].strip()} 的内容"
         if tail.startswith("the recipes of "):
             goal = tail[len("the recipes of "):].strip()
-            if goal.casefold() == "the default target":
+            if goal.casefold() in {"the default target", "the default goal"}:
                 return f"{actor} 执行默认目标时的构建命令"
             return f"{actor} 执行 {goal} 目标时的构建命令" if goal else f"{actor} 的构建命令"
         if tail.startswith("a shell reading its input"):

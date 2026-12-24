@@ -51,6 +51,7 @@ _PACKAGE_SUBJECTS = {
     "nuget": "NuGet 软件包",
     "terraform providers and modules": "Terraform 的 providers 和 modules",
     "pulumi plugins": "Pulumi 插件",
+    "helm plugins": "Helm 插件",
     "gcloud components": "gcloud 组件",
     "az extensions": "az 扩展",
 }

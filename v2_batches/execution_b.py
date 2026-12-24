@@ -245,12 +245,38 @@ _SYNTAX_ERROR_TEXT = {
     "missing ';' or newline between hashtable entries": "哈希表条目之间缺少分号或换行",
 }
 
+_MAKE_SYNTAX_TEXT = {
+    "missing separator": "Makefile 中缺少分隔符",
+    "unterminated variable reference": "Makefile 中的变量引用没有结束",
+    "missing 'endif'": "Makefile 中的条件块缺少 endif",
+    "extraneous 'endif'": "Makefile 中出现了多余的 endif",
+    "extraneous 'else'": "Makefile 中出现了多余的 else",
+    "only one 'else' per conditional": "Makefile 的条件块只能有一个 else",
+    "extraneous text after 'else' directive": "Makefile 的 else 后出现了多余内容",
+    "invalid syntax in conditional": "Makefile 的条件表达式写法无效",
+    "extraneous 'endef'": "Makefile 中出现了多余的 endef",
+    "missing 'endef', unterminated 'define'": "Makefile 中的 define 块没有结束",
+    "empty variable name": "Makefile 中的变量名为空",
+    "recipe commences before first target": "Makefile 的构建命令出现在第一个目标之前",
+    "target pattern contains no '%'": "Makefile 的模式目标中没有 %",
+    "missing target pattern": "Makefile 缺少目标模式",
+}
+
 
 def _syntax_error_text(description: str) -> str:
     """The error's own message in Chinese; "" when it adds nothing."""
     key = description.strip()
     if not key:
         return ""
+    if key.casefold().startswith("make:"):
+        message = key.split(":", 1)[1].strip().casefold()
+        mapped = _MAKE_SYNTAX_TEXT.get(message)
+        if mapped is not None:
+            return mapped
+        for prefix, text in _MAKE_SYNTAX_TEXT.items():
+            if message.startswith(prefix + " ("):
+                return text
+        return "Makefile 无法解析"
     mapped = _SYNTAX_ERROR_TEXT.get(key.casefold())
     if mapped is not None:
         return mapped

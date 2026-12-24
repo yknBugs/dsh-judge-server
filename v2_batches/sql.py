@@ -40,6 +40,7 @@ _NOUN = {
     "trigger": "触发器",
     "statement": "SQL 语句",
     "object": "SQL 对象",
+    "key": "键",
 }
 
 #: Generic noun for a rule whose object list is empty.
@@ -58,6 +59,7 @@ _GENERIC = {
     "trigger": "触发器",
     "statement": "SQL 语句",
     "object": "SQL 对象",
+    "key": "键",
 }
 
 #: Row action -> Chinese verb.
@@ -93,6 +95,16 @@ _REASON = {
 }
 
 _CLIENTS = frozenset({"psql", "mysql", "mariadb", "sqlite3", "sqlcmd"})
+_REDIS_CLIENTS = frozenset({"redis-cli", "valkey-cli", "keydb-cli"})
+
+_REDIS_REASON = {
+    "lua_script": "这是服务器上执行的 Lua 脚本，其中的命令无法检查",
+    "server_command": "这是 Redis 服务器管理命令，可能改动服务器配置或状态",
+    "unknown_command": "无法识别这条 Redis 命令的作用",
+    "raw_protocol": "这是通过 --pipe 发送的 Redis 原始协议命令，无法逐条检查",
+    "unparsed_command": "这条 Redis 命令无法被完整解析",
+    "unresolved_source": "Redis 命令来自无法确定的内容",
+}
 
 #: Server-level objects: a connected database does not contain them, so the
 #: "在数据库 X 中" clause is left out for these kinds.
@@ -151,6 +163,28 @@ def _action(f: Any) -> str:
     return _ACTION.get(str(f.get("action") or "").casefold(), "修改")
 
 
+def _is_redis(f: Any) -> bool:
+    return _kind(f) == "key" or str(f.get("client") or "").casefold() in _REDIS_CLIENTS
+
+
+def _redis_objects(f: Any) -> str:
+    items = list_field(f, "objects")
+    if not items:
+        return ""
+    text, _ = join(items)
+    return text
+
+
+def _redis_where(f: Any) -> str:
+    database = f.get("database")
+    return f"在数据库 {database} 中，" if database else ""
+
+
+def _redis_action(f: Any) -> str:
+    action = str(f.get("action") or "").strip()
+    return action.upper() if action else "写"
+
+
 def _gap(text: str) -> str:
     """``text`` with the space a Chinese word needs before Latin text."""
     if text and text[0].isascii() and (text[0].isalnum() or text[0] in "._-/\\"):
@@ -180,6 +214,12 @@ def _principals(f: Any) -> list[str]:
 
 
 def w_sql_row_change(f: Any) -> str:
+    if _is_redis(f):
+        keys = _redis_objects(f)
+        target = f"键 {keys}" if keys else "指定的键"
+        if f.get("single_target"):
+            return f"{_possible(f)}{_redis_where(f)}Redis 命令 {_redis_action(f)} 只改动{target}。"
+        return f"{_possible(f)}{_redis_where(f)}Redis 命令 {_redis_action(f)} 修改{target}。"
     action = _action(f)
     objects = _objects(f)
     if action == "插入":
@@ -194,6 +234,11 @@ def w_sql_row_change(f: Any) -> str:
 
 
 def w_sql_row_bulk_change(f: Any) -> str:
+    if _is_redis(f):
+        keys = _redis_objects(f)
+        detail = f"（{keys}）" if keys else ""
+        return (f"{_possible(f)}{_redis_where(f)}Redis 命令 {_redis_action(f)} "
+                f"涉及的键无法完全确定{detail}，可能改动一个或多个键。")
     action = _action(f)
     objects = _objects(f)
     flags = _flags(f)
@@ -231,6 +276,10 @@ def w_sql_schema_change(f: Any) -> str:
 
 
 def w_sql_truncate(f: Any) -> str:
+    if _is_redis(f):
+        database = f.get("database")
+        where = f"数据库 {database} 中" if database else "当前数据库中"
+        return f"{_possible(f)}清空 Redis {where}的所有键，数据会全部消失。"
     objects = _objects(f)
     flags = _flags(f)
     if "action:restore" in flags:
@@ -252,6 +301,10 @@ def w_sql_remove_schema(f: Any) -> str:
 
 
 def w_sql_privilege_change(f: Any) -> str:
+    if _is_redis(f):
+        keys = _redis_objects(f)
+        target = f"ACL 用户 {keys}" if keys else "ACL"
+        return f"{_possible(f)}修改 Redis {target} 的权限。"
     objects = _objects(f)
     has_objects = bool(list_field(f, "objects"))
     principals = "、".join(_principals(f))
@@ -286,6 +339,13 @@ def w_sql_create_identity(f: Any) -> str:
 
 
 def w_sql_drop_object(f: Any) -> str:
+    if _is_redis(f):
+        items = list_field(f, "objects")
+        if items and all("every key" in item.casefold() for item in items):
+            return f"{_possible(f)}删除 Redis 所有数据库中的全部键，数据会一并消失。"
+        if items:
+            return f"{_possible(f)}删除 Redis ACL 用户 {_redis_objects(f)}，访问权限会一并消失。"
+        return f"{_possible(f)}删除 Redis 数据或 ACL 用户，相关数据与权限会一并消失。"
     kind = _kind(f)
     if kind in {"user", "login", "role"}:
         consequence = "该账户及其权限会一并消失"
@@ -295,6 +355,10 @@ def w_sql_drop_object(f: Any) -> str:
 
 
 def w_sql_unresolved(f: Any) -> str:
+    if _is_redis(f):
+        reason = _REDIS_REASON.get(str(f.get("reason") or "").casefold(),
+                                    "这条 Redis 命令无法被完整检查")
+        return f"{_possible(f)}{_redis_where(f)}Redis 命令无法检查：{reason}。"
     client = str(f.get("client") or "")
     database = f.get("database")
     lead = ""

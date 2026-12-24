@@ -151,6 +151,22 @@ def w_file_write_unresolved(f: Any) -> str:
     return f"{prefix}{verb}的目标{quoted}，但无法确定{whose}的具体位置{note}。"
 
 
+def w_file_write_unresolved_extraction(f: Any) -> str:
+    """file.write.unresolved-extraction: archive entries may leave the target folder.
+
+    ``targets`` is the folder the command extracts into, not one of its
+    entries.  The entries themselves are not inspected: say that the command
+    does not refuse paths leaving the folder, and that the final destinations
+    therefore cannot be known.
+    """
+    possible = "可能" if flag(f, "possible") else ""
+    target = target_text(f, "目标目录")
+    via = _via_command(f)
+    where = f"{via}解压归档时" if target == "目标目录" else f"{via}解压归档时（{target}）"
+    return (f"{possible}{where}，命令不会拒绝写到目标目录之外的条目，"
+            f"无法确认最终会写入哪些位置{_unknown_part(f)}。")
+
+
 def w_file_write_overwrite(f: Any) -> str:
     """file.write.overwrite: an existing file's whole content is replaced.
 
@@ -204,6 +220,7 @@ WRITERS = {
     "file.write.critical": w_file_write_critical,
     "file.write.sensitive": w_file_write_sensitive,
     "file.write.unresolved": w_file_write_unresolved,
+    "file.write.unresolved-extraction": w_file_write_unresolved_extraction,
     "file.write.overwrite": w_file_write_overwrite,
     "file.world-writable": w_file_world_writable,
 }

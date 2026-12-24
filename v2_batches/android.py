@@ -119,6 +119,9 @@ def w_android_settings_read(f: Any) -> str:
         return f"{hedge}读取 Android Wi-Fi 状态。"
     if subject == "airplane mode":
         return f"{hedge}读取 Android 飞行模式状态。"
+    if subject == "activity manager state":
+        return (f"{hedge}读取 Android Activity Manager 状态（{name}）。" if name
+                else f"{hedge}读取 Android Activity Manager 状态。")
     return f"{hedge}读取 Android 状态。"
 
 
@@ -178,6 +181,11 @@ def w_android_settings_change(f: Any) -> str:
         if name in {"enable", "disable"}:
             return f"{hedge}{'启用' if name == 'enable' else '停用'} Android 的蓝牙{user}。"
         return f"{hedge}修改 Android 蓝牙状态（{name}）{user}。"
+    if subject.startswith("activity manager ("):
+        operation = subject[len("activity manager ("):].rstrip(")")
+        if name:
+            return f"{hedge}修改 Android Activity Manager 状态（{operation}：{name}）{user}。"
+        return f"{hedge}修改 Android Activity Manager 状态（{operation}）{user}。"
     return f"{hedge}修改 Android 设置{user}。"
 
 
@@ -288,6 +296,61 @@ def w_android_app_disable(f: Any) -> str:
     return f"{hedge}{_android_scope(f)}禁用{target}，应用数据仍保留{user}。"
 
 
+def w_android_app_start(f: Any) -> str:
+    """android.app-start: starts an app, service, broadcast or instrumentation."""
+    subject = _text(f, "subject").casefold()
+    name = _name(f)
+    if name.casefold() in {"the app for the intent", "an app for the intent"}:
+        name = ""
+    user = _user(f)
+    hedge = _hedge(f)
+    scope = _android_scope(f)
+    if subject == "service of":
+        target = f"应用 {name} 的后台服务" if name else "应用的后台服务"
+        return f"{hedge}{scope}启动{target}{user}。"
+    if subject == "broadcast to":
+        target = f"应用 {name}" if name else "应用"
+        gap = " " if name else ""
+        return f"{hedge}{scope}向{target}{gap}发送广播，接收方的代码可能随之运行{user}。"
+    if subject == "instrumentation of":
+        target = f"应用 {name} 的测试插桩（instrumentation）" if name else "应用的测试插桩（instrumentation）"
+        return f"{hedge}{scope}运行{target}，应用代码会随之运行{user}。"
+    if subject == "an app for the intent":
+        if name:
+            return f"{hedge}{scope}为 Intent {name} 启动能处理它的 Android 应用，应用代码会运行{user}。"
+        return f"{hedge}{scope}为 Intent 启动能处理它的 Android 应用，应用代码会运行{user}。"
+    if subject == "app (random events)":
+        target = f"应用 {name}" if name else "应用"
+        gap = " " if name else ""
+        return f"{hedge}{scope}向{target}{gap}发送随机输入事件（monkey），应用会随之启动并运行{user}。"
+    if subject == "every app (random events)":
+        return f"{hedge}{scope}向所有应用发送随机输入事件（monkey），可能有应用被启动并运行{user}。"
+    target = f"应用 {name}" if name else "应用"
+    return f"{hedge}{scope}启动{target}，应用代码会运行并可使用已获授权的权限{user}。"
+
+
+def w_android_app_stop(f: Any) -> str:
+    """android.app-stop: stops an app, its background processes or its service."""
+    subject = _text(f, "subject").casefold()
+    name = _name(f)
+    if name.casefold() in {"the app for the intent", "an app for the intent"}:
+        name = ""
+    user = _user(f)
+    hedge = _hedge(f)
+    scope = _android_scope(f)
+    if subject == "background processes of":
+        target = f"应用 {name} 的后台进程" if name else "应用的后台进程"
+        return f"{hedge}{scope}结束{target}，未保存的工作可能丢失{user}。"
+    if subject == "service of":
+        target = f"应用 {name} 的服务" if name else "应用的服务"
+        return f"{hedge}{scope}停止{target}，相关任务会中断{user}。"
+    if subject == "app (crash)":
+        target = f"应用 {name}" if name else "应用"
+        return f"{hedge}{scope}让{target}崩溃并停止，未保存的工作可能丢失{user}。"
+    target = f"应用 {name}" if name else "应用"
+    return f"{hedge}{scope}停止{target}，未保存的工作可能丢失{user}。"
+
+
 WRITERS = {
     "android.settings-read": w_android_settings_read,
     "android.settings-change": w_android_settings_change,
@@ -297,4 +360,6 @@ WRITERS = {
     "android.app-uninstall": w_android_app_uninstall,
     "android.app-clear": w_android_app_clear,
     "android.app-disable": w_android_app_disable,
+    "android.app-start": w_android_app_start,
+    "android.app-stop": w_android_app_stop,
 }

@@ -67,7 +67,7 @@ def w_credentials_exposed(f: Any) -> str:
     channel = _EXPOSURE_CHANNEL.get(channel_code, "")
     hedge = "可能" if flag(f, "possible") else ""
     if channel_code == "command":
-        return f"{hedge}命令文本里写有明文凭据，会留在 shell 历史、日志和会话记录中。"
+        return f"{hedge}命令文本里写有明文凭据。"
     if _is_language_actor(f, consumer):
         return f"{hedge}脚本代码里写有明文凭据。"
     if channel_code == "code":
